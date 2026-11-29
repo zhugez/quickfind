@@ -40,6 +40,16 @@ mod win {
         }}
         window.activate_window();
     }
+    pub fn open_web(raw: &str) -> Result<(), String> {
+        let url = reqwest::Url::parse(raw).map_err(|_| "Invalid URL.")?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+            return Err("Only HTTP(S) links without embedded credentials are allowed.".into());
+        }
+        let wide: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
+        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+        let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
+        if result <= 32 { Err(format!("Windows could not open link ({result}).")) } else { Ok(()) }
+    }
     pub fn open(path: &Path) -> Result<(), String> {
         if !path.exists() { return Err("File was moved, removed, or is inaccessible. Refresh the index.".into()); }
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -52,3 +62,5 @@ mod win {
 #[cfg(not(windows))] pub fn start() -> async_channel::Receiver<()> { async_channel::bounded::<()>(1).1 }
 #[cfg(not(windows))] pub fn restore(window: &gpui::Window) { window.activate_window(); }
 #[cfg(not(windows))] pub fn open(_: &std::path::Path) -> Result<(), String> { Err("This prototype targets Windows.".into()) }
+
+#[cfg(not(windows))] pub fn open_web(_: &str) -> Result<(), String> { Err("This prototype targets Windows.".into()) }

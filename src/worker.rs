@@ -1,8 +1,9 @@
 use quickfind_core::{Entry, Index, Root};
 use std::{path::PathBuf, sync::mpsc, thread};
 
-pub struct Request { pub id: u64, pub query: String, pub rebuild: bool }
-pub enum Reply { Indexed { count: usize, skipped: usize, capped: bool }, Hits { id: u64, hits: Vec<Entry> } }
+pub struct Request { pub id: u64, pub query: String, pub rebuild: bool, pub web: Option<crate::web::Provider> }
+pub fn submit_web(id: u64, provider: crate::web::Provider, query: String, tx: mpsc::Sender<Request>) -> bool { tx.send(Request { id, query, rebuild:false, web:Some(provider) }).is_ok() }
+pub enum Reply { Indexed { count: usize, skipped: usize, capped: bool }, Hits { id: u64, hits: Vec<Entry> }, WebError { id: u64, message: String } }
 pub fn roots() -> Vec<Root> {
     let mut roots = vec![];
     let mut args = std::env::args_os().skip(1);
@@ -19,9 +20,12 @@ pub fn start() -> (mpsc::Sender<Request>, async_channel::Receiver<Reply>) {
         let mut index = Index::build(&roots, 250_000);
         let announce = |index: &Index| reply.send_blocking(Reply::Indexed { count:index.len(), skipped:index.skipped, capped:index.capped });
         if announce(&index).is_err() { return; }
-        while let Ok(mut req) = rx.recv() {
-            // Coalesce queued requests; preserve explicit rebuild even when followed by typing.
-            while let Ok(next) = rx.try_recv() { req = Request { rebuild: req.rebuild || next.rebuild, ..next }; }
+        let (web_tx, web_rx) = mpsc::sync_channel::<Request>(1);
+        let web_reply = reply.clone();
+        thread::spawn(move || { while let Ok(req) = web_rx.recv() { if let Some(provider) = req.web { let result = match crate::web::search(provider, &req.query) { Ok(hits) => Reply::Hits { id:req.id, hits }, Err(message) => Reply::WebError { id:req.id, message } }; if web_reply.send_blocking(result).is_err() { break; } } } });
+        while let Ok(req) = rx.recv() {
+            // Explicit web submissions are never triggered by typing. A bounded worker prevents request storms.
+            if req.web.is_some() { let id = req.id; if web_tx.try_send(req).is_err() { let _ = reply.send_blocking(Reply::WebError { id, message: "Web search busy. Try again shortly.".into() }); } continue; }
             if req.rebuild { index = Index::build(&roots, 250_000); if announce(&index).is_err() { return; } }
             let hits = index.search(&req.query, 8);
             if reply.send_blocking(Reply::Hits { id: req.id, hits }).is_err() { break; }

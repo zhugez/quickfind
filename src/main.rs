@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod native;
 mod worker;
+mod web;
 use gpui::{prelude::*, *};
 use gpui_component::{input::{Input, InputEvent, InputState}, Root, Theme, ThemeMode};
 use quickfind_core::{Entry, Kind};
@@ -17,6 +18,7 @@ struct Launcher {
     pending: bool,
     indexed: bool,
     dark: bool,
+    online_submitted: bool,
     _subscription: Subscription,
 }
 impl Launcher {
@@ -26,7 +28,7 @@ impl Launcher {
         let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::Change => this.query(state.read(cx).value().to_string(), false, cx),
-                InputEvent::PressEnter { .. } => this.open_selected(window, cx),
+                InputEvent::PressEnter { .. } => this.enter(window, cx),
                 _ => {}
             }
         });
@@ -39,6 +41,7 @@ impl Launcher {
                             this.status = format!("{count} items indexed{}{}", if capped { " · limit reached" } else { "" }, if skipped > 0 { " · some paths skipped" } else { "" });
                         }
                         Reply::Hits { id, hits } if id == this.generation => { this.results = hits; this.selected = 0; this.pending = false; }
+                        Reply::WebError { id, message } if id == this.generation => { this.pending = false; this.status = message; this.online_submitted = false; }
                         _ => {}
                     }
                     cx.notify();
@@ -55,7 +58,7 @@ impl Launcher {
                 }).is_err() { break; }
             }
         }).detach();
-        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, dark: true, _subscription: subscription };
+        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, dark: true, online_submitted: false, _subscription: subscription };
         this.query(String::new(), false, cx);
         this.input.update(cx, |input, cx| input.focus(window, cx));
         this
@@ -63,16 +66,33 @@ impl Launcher {
     fn query(&mut self, query: String, rebuild: bool, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         self.pending = true;
+        self.online_submitted = false;
         self.results.clear(); // Never execute a stale result while the new query is pending.
         self.selected = 0;
         if rebuild { self.indexed = false; self.status = "Refreshing index…".into(); }
-        if self.tx.send(Request { id: self.generation, query, rebuild }).is_err() { self.status = "Search worker stopped. Restart the app.".into(); self.pending = false; }
+        if !rebuild && web::Provider::parse(&query).is_some() { self.pending = false; self.status = "Web search: press Enter to submit (sends query to provider).".into(); cx.notify(); return; }
+        if self.tx.send(Request { id: self.generation, query, rebuild, web: None }).is_err() { self.status = "Search worker stopped. Restart the app.".into(); self.pending = false; }
         cx.notify();
+    }
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let q = self.input.read(cx).value().to_string();
+        if let Some((provider, query)) = web::Provider::parse(&q) {
+            if !self.online_submitted {
+                self.online_submitted = true;
+                self.pending = true;
+                self.status = "Searching web…".into();
+                if !worker::submit_web(self.generation, provider, query.to_owned(), self.tx.clone()) {
+                    self.pending = false; self.online_submitted = false; self.status = "Search worker stopped.".into();
+                }
+                cx.notify(); return;
+            }
+        }
+        self.open_selected(window, cx);
     }
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending { return; }
         if let Some(hit) = self.results.get(self.selected) {
-            match native::open(&hit.path) {
+            match if hit.kind == Kind::Web { native::open_web(&hit.path.to_string_lossy()) } else { native::open(&hit.path) } {
                 Ok(()) => window.minimize_window(),
                 Err(err) => { self.status = err; cx.notify(); }
             }
@@ -103,7 +123,7 @@ impl Render for Launcher {
         let rows = self.results.iter().enumerate().map(|(i, hit)| {
             let path = hit.path.display().to_string();
             let selected = self.selected == i;
-            let accent = match hit.kind { Kind::App => 0x8aa7f7, Kind::Folder => 0xe1b05e, Kind::File => 0x9aa6b7 };
+            let accent = match hit.kind { Kind::App => 0x8aa7f7, Kind::Folder => 0xe1b05e, Kind::File => 0x9aa6b7, Kind::Web => 0xa78bfa };
             div().id(("result", i)).flex().items_center().gap_3().px_3().py_2().h(px(43.)).rounded_md()
                 .when(selected, |s| s.bg(rgb(active))).hover(|s| s.bg(rgb(hover))).cursor_pointer()
                 .child(div().flex().items_center().justify_center().w(px(42.)).h(px(30.)).rounded_md().bg(rgb(chip)).text_xs().text_color(rgb(accent)).child(hit.kind.label()))
@@ -113,7 +133,7 @@ impl Render for Launcher {
                 .when(selected, |s| s.child(div().text_xs().text_color(rgb(muted)).child("↵")))
                 .on_click(cx.listener(move |this, _, window, cx| { this.selected = i; this.open_selected(window, cx); }))
         }).collect::<Vec<_>>();
-        let empty = if !self.indexed { "Building local index…" } else if self.pending { "Searching…" } else { "No matching files or applications." };
+        let empty = if !self.indexed { "Building local index…" } else if self.pending { "Searching…" } else if web::Provider::parse(&self.input.read(cx).value().to_string()).is_some() { "Press Enter to search the web. Results open in your browser." } else { "No matching files or applications." };
         div().size_full().bg(rgb(bg)).text_color(rgb(fg)).flex().flex_col().p_3().gap_2()
             .capture_key_down(cx.listener(Self::key))
             .child(div().flex().items_center().justify_between().text_xs().text_color(rgb(muted))
@@ -125,7 +145,7 @@ impl Render for Launcher {
                     .child(self.button("refresh", "Refresh", cx, |this, _, cx| { let q = this.input.read(cx).value().to_string(); this.query(q, true, cx); }))
                     .child(self.button("quit", "Quit", cx, |_, _, cx| cx.quit()))))
             .child(div().w_full().child(Input::new(&self.input)))
-            .child(div().text_xs().text_color(rgb(muted)).px_1().child("Try:  ext:pdf  ·  app: terminal  ·  dir: projects"))
+            .child(div().text_xs().text_color(rgb(muted)).px_1().child("ext:pdf · path:projects · app: terminal · exa: rust"))
             .child(div().flex_1().flex().flex_col().gap_1().overflow_hidden().when(rows.is_empty(), |s| s.child(div().p_4().text_sm().text_color(rgb(muted)).child(empty))).children(rows))
             .child(div().border_t_1().border_color(rgb(border)).pt_2().flex().items_center().justify_between().gap_2().text_xs().text_color(rgb(muted))
                 .child(div().flex_1().truncate().child(self.status.clone()))

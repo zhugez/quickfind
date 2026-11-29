@@ -1,9 +1,9 @@
 use std::{collections::{BinaryHeap, HashSet}, cmp::Reverse, fs, path::{Path, PathBuf}, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kind { App, Folder, File }
+pub enum Kind { App, Folder, File, Web }
 impl Kind {
-    pub fn label(self) -> &'static str { match self { Self::App => "APP", Self::Folder => "DIR", Self::File => "FILE" } }
+    pub fn label(self) -> &'static str { match self { Self::App => "APP", Self::Folder => "DIR", Self::File => "FILE", Self::Web => "WEB" } }
 }
 #[derive(Clone, Debug)]
 pub struct Entry { pub path: PathBuf, pub name: String, pub kind: Kind, folded: String }
@@ -13,6 +13,9 @@ impl Entry {
             .unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let folded = name.to_lowercase();
         Self { path, name, kind, folded }
+    }
+    pub fn web(title: String, url: String) -> Self {
+        Self { path: PathBuf::from(url), folded: title.to_lowercase(), name: title, kind: Kind::Web }
     }
 }
 #[derive(Clone, Debug)]
@@ -76,20 +79,22 @@ fn is_link(meta: &fs::Metadata) -> bool {
 fn excluded(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["node_modules", ".git", "target", ".venv", "$Recycle.Bin", "System Volume Information"].iter().any(|x| n.eq_ignore_ascii_case(x)))
 }
-struct Query { terms: Vec<String>, ext: Option<String>, kind: Option<Kind> }
+struct Query { terms: Vec<String>, ext: Option<String>, kind: Option<Kind>, path: Option<String> }
 impl Query {
     fn parse(query: &str) -> Self {
-        let mut q = Self { terms: vec![], ext: None, kind: None };
+        let mut q = Self { terms: vec![], ext: None, kind: None, path: None };
         for part in query.to_lowercase().split_whitespace() {
             if let Some(ext) = part.strip_prefix("ext:").filter(|s| !s.is_empty()) { q.ext = Some(ext.trim_start_matches('.').to_owned()); }
+            else if let Some(path) = part.strip_prefix("path:").filter(|s| !s.is_empty()) { q.path = Some(path.replace('\\', "/")); }
             else { match part { "app:" => q.kind = Some(Kind::App), "dir:" => q.kind = Some(Kind::Folder), "file:" => q.kind = Some(Kind::File), _ => q.terms.push(part.to_owned()) } }
         } q
     }
     fn score(&self, e: &Entry) -> Option<i32> {
         if self.kind.is_some_and(|k| k != e.kind) { return None; }
         if let Some(ext) = &self.ext { if !e.path.extension().is_some_and(|v| v.eq_ignore_ascii_case(std::ffi::OsStr::new(ext))) { return None; } }
+        if let Some(path) = &self.path { if !e.path.to_string_lossy().to_lowercase().replace('\\', "/").contains(path) { return None; } }
         // Empty search lists apps only; an explicit filter can list matching files.
-        if self.terms.is_empty() && self.ext.is_none() && self.kind.is_none() && e.kind != Kind::App { return None; }
+        if self.terms.is_empty() && self.ext.is_none() && self.kind.is_none() && self.path.is_none() && e.kind != Kind::App { return None; }
         let mut score = if e.kind == Kind::App { 25 } else { 0 };
         for term in &self.terms { score += fuzzy(&e.folded, term)?; }
         Some(score)
@@ -136,5 +141,6 @@ mod tests {
     #[test] fn filters_and_ranking() { let i=sample(); assert_eq!(i.search("pingloom", 1)[0].kind, Kind::App); assert_eq!(i.search("ext:rs plm", 8)[0].name,"pingloom.rs"); assert_eq!(i.search("dir: ping", 8).len(), 1); assert!(i.search("no-match",8).is_empty()); assert_eq!(i.search("",8).len(), 1); assert!(i.search("ping",0).is_empty()); }
     #[test] fn ctrl_taps_not_chords() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(70))); c.ctrl_down(1,t(150)); assert!(c.ctrl_up(1,t(200))); c.ctrl_down(1,t(300)); c.other_down(); assert!(!c.ctrl_up(1,t(350))); c.ctrl_down(1,t(400)); assert!(!c.ctrl_up(1,t(450))); }
     #[test] fn long_press_rejected() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(600))); c.ctrl_down(1,t(650)); assert!(!c.ctrl_up(1,t(690))); }
+    #[test] fn path_filter() { let i = sample(); assert_eq!(i.search("path:project ext:rs", 8).len(), 1); assert!(i.search("path:missing", 8).is_empty()); }
     #[test] fn unicode() { assert!(fuzzy("tài liệu", "tli").is_some()); assert!(fuzzy("文件报告", "文报").is_some()); }
 }

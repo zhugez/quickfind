@@ -1,6 +1,6 @@
 # QuickFind — Windows launcher prototype
 
-Temporary project name. Compact, Listary-inspired search popup written in Rust with GPUI and gpui-component. No WebView, no Everything, no network requests or external service in this prototype.
+Temporary project name. Compact, Listary-inspired search popup written in Rust with GPUI and gpui-component. No WebView or Everything. Optional web search is explicitly submitted by the user.
 
 **Status:** Source-only v0.1 prototype. The authoring environment has no Rust compiler, internet access for dependency downloads, or Windows desktop; this source has not been compiled or executed. It is not a verified Windows binary. Windows CI is supplied but has not run. The first milestone is a successful build and desktop smoke test.
 
@@ -31,12 +31,13 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 - `ext:pdf`, `app: terminal`, `dir: projects`, `file: notes` filter the search.
 - Up/Down selects; Enter or click opens with Windows ShellExecuteW. Escape minimizes. Double-tap Ctrl restores the window using a non-blocking Windows low-level keyboard hook. If foreground activation is refused by Windows, use the taskbar. Quit exits the process. Refresh rebuilds the index. Light/Dark changes theme.
 - Hotkey hook records only the Ctrl tap timing/state and whether another key interrupted it, never key history or text. It forwards every event; no hooks into other processes, no injected input.
-- No web search yet. Local names and queries stay local.
+- `path:projects ext:rs` filters paths. Local queries stay local.
+- Optional web search: set `EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, or `PARALLEL_API_KEY` in the launching process environment (never commit secrets). Type `exa: rust`, `tavily: rust`, `brave: rust`, or `parallel: rust`, then press Enter to send that query to the named provider. The next Enter opens the selected HTTP(S) link. Each request may incur provider charges. No AI-generated answer, persistent key storage or live API validation yet. The web worker is bounded and time-limited; stale replies are ignored by generation.
 
 ## Architecture
 
 - `core/src/lib.rs`: filesystem index, top-K ranking, query filters, pure Ctrl gesture state machine, four unit tests.
-- `src/worker.rs`: background scan and search, coalesced requests and generation IDs. No UI-thread filesystem scan.
+- `src/worker.rs`: background scan and search, generation IDs and bounded dedicated web worker. No UI-thread filesystem scan.
 - `src/main.rs`: GPUI input, compact 8-result list, status, theme and actions.
 - `src/native.rs`: isolated Win32 shell and hotkey functions.
 - `.github/workflows/windows.yml`: Windows build and core test workflow; produces exe artifact if successful.
@@ -51,6 +52,6 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 
 ## Next milestones
 
-P0: Compile/smoke test, native focus and IME, hotkey cleanup and single-instance/tray, improved virtualized result list, per-user settings. P1: Independent MFT/USN engine (separate least-privilege indexer, ACL-aware results, safe journal restart/resync); full disk search and persistent index. P2: Explorer context search and Open/Save quick switch via Windows shell/UI automation, no arbitrary keystroke interception. P3: opt-in WSL and AI web providers Exa/Tavily/Brave/Parallel with BYOK, explicit network intent, cancellation, secret storage, citations, no local-path leakage. P4: CLI/MCP. No simulated functionality or empty provider modules masquerading as implementation.
+P0: Compile/smoke test, native focus and IME, hotkey cleanup and single-instance/tray, improved virtualized result list, per-user settings. P1: Independent MFT/USN engine (separate least-privilege indexer, ACL-aware results, safe journal restart/resync); full disk search and persistent index. P2: Explorer context search and Open/Save quick switch via Windows shell/UI automation, no arbitrary keystroke interception. P3: opt-in WSL, improve the four web providers with cancellation, Credential Manager, snippets, answer synthesis and live integration tests. P4: CLI/MCP. No simulated functionality or empty provider modules masquerading as implementation.
 
 References: https://docs.rs/gpui/0.2.2/gpui/ and https://docs.rs/gpui-component/0.5.1/gpui_component/ .
