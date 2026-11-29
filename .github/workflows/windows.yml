@@ -31,6 +31,7 @@ jobs:
           path: |
             target/release/quickfind-prototype.exe
             target/release/quickfind-cli.exe
+            scripts/windows-integration.ps1
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

@@ -2,17 +2,19 @@
 use crate::Root;
 use std::{ffi::OsString,path::PathBuf};
 #[derive(Default)]
-pub struct Options { pub roots:Vec<PathBuf>,pub all_drives:bool,pub wsl:Vec<String> }
+pub struct Options { pub roots:Vec<PathBuf>,pub all_drives:bool,pub wsl:Vec<String>,pub context:bool }
 pub fn parse(args:impl IntoIterator<Item=OsString>)->Options{
     let mut o=Options::default();let mut args=args.into_iter();
     while let Some(a)=args.next(){
         if a=="--root"{if let Some(p)=args.next(){o.roots.push(p.into());}}
+        else if a=="--context"{o.context=true;}
         else if a=="--all-drives"{o.all_drives=true;}
         else if a=="--wsl"{if let Some(d)=args.next().and_then(|s|s.into_string().ok()){o.wsl.push(d);}}
     }
     o
 }
 pub fn roots(o:&Options)->Vec<Root>{
+    if o.context { return o.roots.iter().filter(|p|p.is_absolute()).map(|p|Root{path:p.clone(),apps:false}).collect(); }
     let mut paths=o.roots.clone();
     if o.all_drives{paths.extend(fixed_drives());}
     if paths.is_empty()&&!o.all_drives{

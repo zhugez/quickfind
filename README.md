@@ -23,7 +23,7 @@ Default roots: Desktop, Documents, Downloads, Pictures, Projects, source, OneDri
 .\target\release\quickfind-prototype.exe --root 'D:\Projects' --root 'C:\Users\YourName\Documents'
 ```
 
-Custom roots replace the default file roots, not the Start Menu roots. Use absolute paths. No administrator rights required. Reparse points (including some OneDrive placeholders/junctions) are skipped. Cache/build folders are excluded. The default index is capped at 250,000 entries. Opt in to `--all-drives` for accessible fixed-drive traversal capped at 2 million entries (not MFT). `--wsl Ubuntu` attempts to index the distribution home via UNC and may start the distribution. File change notifications trigger debounced background rescans, not incremental updates; periodic rescans provide fallback for roots that cannot be watched. No persistent file index or content index yet. Whole-drive traversal increases scan time and peak memory.
+Custom roots replace the default file roots, not the Start Menu roots. Use absolute paths. No administrator rights required. Reparse points (including some OneDrive placeholders/junctions) are skipped. Cache/build folders are excluded. The default index is capped at 250,000 entries. Opt in to `--all-drives` for accessible fixed-drive traversal capped at 2 million entries (not MFT). `--wsl Ubuntu` attempts to index the distribution home via UNC and may start the distribution. File change notifications patch ordinary file changes and trigger debounced full rescans for uncertain events; periodic rescans provide fallback for roots that cannot be watched. Optional persistent snapshots use `--cache`; no content index yet. Whole-drive traversal increases scan time and peak memory.
 
 ## Controls
 
@@ -38,6 +38,10 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 ## CLI
 
 `quickfind-cli.exe --root D:\Projects --json ext:rs pingloom` returns local search results as JSON. The CLI is a separate workspace crate (`cargo build -p quickfind-cli --release`), without desktop or HTTP dependencies. CLI builds its own index per invocation; it does not share the desktop index. `--limit`, `--all-drives`, and `--wsl` are supported. A second desktop launcher instance exits without activating the first.
+
+## Explorer context menu (optional)
+
+From native PowerShell, run `./scripts/windows-integration.ps1 -Action Install -ExePath 'C:\path\quickfind-prototype.exe'` to register **Search with QuickFind** for directories and folder backgrounds for your account. Add `-Startup` only if you want the normal launcher to open at sign-in. `-Action Uninstall` removes both registrations. No admin required. Context mode opens a separate folder-scoped search, avoids the global hotkey and exits after opening a result or pressing Escape. It does not yet implement Explorer type-to-search or Open/Save Quick Switch. Interactive testing required.
 
 ## Architecture
 
@@ -57,7 +61,7 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 
 ## Next milestones
 
-P0: Compile/smoke test, native focus and IME, hotkey cleanup and single-instance/tray, improved virtualized result list, per-user settings. P1: Independent MFT/USN engine (separate least-privilege indexer, ACL-aware results, safe journal restart/resync); full disk search and persistent index. P2: Explorer context search and Open/Save quick switch via Windows shell/UI automation, no arbitrary keystroke interception. P3: opt-in WSL, improve the four web providers with cancellation, Credential Manager, snippets, answer synthesis and live integration tests. P4: CLI/MCP. No simulated functionality or empty provider modules masquerading as implementation.
+P0: Compile/smoke test, native focus and IME, hotkey cleanup and single-instance/tray, improved virtualized result list, per-user settings. P1: Independent MFT/USN engine (separate least-privilege indexer, ACL-aware results, safe journal restart/resync); full disk search and persistent index. P2: Explorer context search and Open/Save quick switch via Windows shell/UI automation, no arbitrary keystroke interception. P3: opt-in WSL, improve the four web providers with cancellation, Credential Manager, snippets, answer synthesis and live integration tests. P4: Desktop and standalone CLI polish. MCP is explicitly out of scope. No simulated functionality or empty provider modules masquerading as implementation.
 
 References: https://docs.rs/gpui/0.2.2/gpui/ and https://docs.rs/gpui-component/0.5.1/gpui_component/ .
 

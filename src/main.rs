@@ -55,7 +55,7 @@ impl Launcher {
                 }).is_err() { break; }
             }
         }).detach();
-        let hotkeys = native::start();
+        let hotkeys = if std::env::args_os().any(|a|a=="--context") { async_channel::bounded::<()>(1).1 } else { native::start() };
         cx.spawn_in(window, async move |this, cx| {
             while hotkeys.recv().await.is_ok() {
                 if this.update_in(cx, |this, window, cx| {
@@ -102,7 +102,7 @@ impl Launcher {
         if self.pending || self.show_themes { return; }
         if let Some(hit) = self.results.get(self.selected) {
             match if hit.kind == Kind::Web { native::open_web(&hit.path.to_string_lossy()) } else { native::open(&hit.path) } {
-                Ok(()) => window.minimize_window(),
+                Ok(()) => { if std::env::args_os().any(|a|a=="--context"){cx.quit();}else{window.minimize_window();} },
                 Err(err) => { self.status = err; cx.notify(); }
             }
         }
@@ -138,7 +138,7 @@ impl Launcher {
         match event.keystroke.key.as_str() {
             "up" => { self.preview=None; self.selected = self.selected.saturating_sub(1); }
             "down" => { self.preview=None; self.selected = (self.selected + 1).min(self.results.len().saturating_sub(1)); }
-            "escape" => { if self.preview.is_some(){self.preview=None;}else if self.show_themes { self.show_themes=false; } else { window.minimize_window(); } },
+            "escape" => { if self.preview.is_some(){self.preview=None;}else if self.show_themes { self.show_themes=false; } else if std::env::args_os().any(|a|a=="--context"){cx.quit();}else { window.minimize_window(); } },
             _ => return,
         }
         cx.stop_propagation(); cx.notify();
@@ -221,7 +221,8 @@ impl Render for Launcher {
     }
 }
 fn main() {
-    let Some(_instance) = native::single_instance() else { return; };
+    let context_mode = std::env::args_os().any(|a|a=="--context");
+    let _instance = if context_mode { None } else { let Some(instance)=native::single_instance() else { return; }; Some(instance) };
     Application::new().run(|cx: &mut App| {
         gpui_component::init(cx);
         Flavor::load().apply(appearance::load_accent(),None,cx);
