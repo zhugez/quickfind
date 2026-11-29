@@ -1,0 +1,54 @@
+//! Win32 integration. The low-level hook passes every event through and never logs keys.
+#[cfg(windows)]
+mod win {
+    use quickfind_core::DoubleCtrl;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, time::Instant};
+    use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{VK_LCONTROL, VK_RCONTROL, VK_CONTROL}, Shell::ShellExecuteW, WindowsAndMessaging::*}};
+    thread_local! { static STATE: RefCell<Option<(DoubleCtrl, Instant, async_channel::Sender<()>)>> = const { RefCell::new(None) }; }
+    pub fn start() -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || unsafe {
+            STATE.with(|s| *s.borrow_mut() = Some((DoubleCtrl::default(), Instant::now(), tx)));
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), GetModuleHandleW(std::ptr::null()), 0);
+            if hook.is_null() { eprintln!("Double Ctrl hook failed: {}", std::io::Error::last_os_error()); return; }
+            let mut msg: MSG = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            UnhookWindowsHookEx(hook);
+        }); rx
+    }
+    unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && lparam != 0 {
+            let event = &*(lparam as *const KBDLLHOOKSTRUCT);
+            let msg = wparam as u32;
+            if event.flags & LLKHF_INJECTED == 0 {
+                STATE.with(|s| if let Ok(mut slot) = s.try_borrow_mut() { if let Some((ctrl, start, tx)) = slot.as_mut() {
+                    let vk = event.vkCode as u16;
+                    let side = if vk == VK_LCONTROL || vk == VK_CONTROL { 1 } else if vk == VK_RCONTROL { 2 } else { 0 };
+                    let now = start.elapsed();
+                    if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN { if side == 0 { ctrl.other_down(); } else { ctrl.ctrl_down(side, now); } }
+                    else if (msg == WM_KEYUP || msg == WM_SYSKEYUP) && side != 0 && ctrl.ctrl_up(side, now) { let _ = tx.try_send(()); }
+                }});
+            }
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+    pub fn restore(window: &gpui::Window) {
+        if let Ok(handle) = HasWindowHandle::window_handle(window) { if let RawWindowHandle::Win32(h) = handle.as_raw() {
+            let hwnd = h.hwnd.get() as HWND;
+            unsafe { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
+        }}
+        window.activate_window();
+    }
+    pub fn open(path: &Path) -> Result<(), String> {
+        if !path.exists() { return Err("File was moved, removed, or is inaccessible. Refresh the index.".into()); }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+        let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
+        if result <= 32 { Err(format!("Windows could not open this item (ShellExecuteW {result}).")) } else { Ok(()) }
+    }
+}
+#[cfg(windows)] pub use win::*;
+#[cfg(not(windows))] pub fn start() -> async_channel::Receiver<()> { async_channel::bounded::<()>(1).1 }
+#[cfg(not(windows))] pub fn restore(window: &gpui::Window) { window.activate_window(); }
+#[cfg(not(windows))] pub fn open(_: &std::path::Path) -> Result<(), String> { Err("This prototype targets Windows.".into()) }

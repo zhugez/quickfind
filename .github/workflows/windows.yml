@@ -1,0 +1,14 @@
+name: Windows build
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p quickfind-core
+      - run: cargo build --release -p quickfind-prototype
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quickfind-windows
+          path: target/release/quickfind-prototype.exe
