@@ -19,21 +19,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-release-v1
-      - name: Test optimized workspace
-        run: cargo test --workspace --release --timings
-      - name: Build desktop and CLI
-        run: cargo build --workspace --release --bins --timings
+      - name: Test desktop and search core
+        run: cargo test --locked --release --timings -p quickfind-prototype -p quickfind-core
+      - name: Build Windows desktop
+        run: cargo build --locked --release --timings -p quickfind-prototype
       - name: Windows shell launch integration
         run: .\scripts\test-launch.ps1
-      - name: CLI smoke test
-        run: .\target\release\quickfind-cli.exe --help
       - uses: actions/upload-artifact@v4
         with:
-          name: quickfind-windows
-          path: |
-            target/release/quickfind-prototype.exe
-            target/release/quickfind-cli.exe
-            scripts/windows-integration.ps1
+          name: fynix-windows
+          path: target/release/Fynix.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

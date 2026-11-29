@@ -30,6 +30,9 @@ impl Index {
     pub fn is_empty(&self) -> bool { self.entries.is_empty() }
     pub fn from_entries(entries: Vec<Entry>) -> Self { Self { entries, ..Default::default() } }
     pub fn build(roots: &[Root], limit: usize) -> Self {
+        Self::build_until(roots, limit, || false).expect("scan is not cancellable")
+    }
+    pub fn build_until(roots: &[Root], limit: usize, cancelled: impl Fn() -> bool) -> Option<Self> {
         let mut index = Self::default();
         let mut seen = HashSet::new();
         // App roots first so the cap doesn't starve application discovery.
@@ -38,10 +41,12 @@ impl Index {
             if !root.path.is_absolute() { index.skipped += 1; continue; }
             let mut stack = vec![root.path];
             while let Some(dir) = stack.pop() {
+                if cancelled() { return None; }
                 let Ok(meta) = fs::symlink_metadata(&dir) else { index.skipped += 1; continue; };
                 if !meta.is_dir() || is_link(&meta) { index.skipped += 1; continue; }
                 let Ok(children) = fs::read_dir(&dir) else { index.skipped += 1; continue; };
                 for item in children {
+                    if cancelled() { return None; }
                     let Ok(item) = item else { index.skipped += 1; continue; };
                     let path = item.path();
                     let Ok(meta) = fs::symlink_metadata(&path) else { index.skipped += 1; continue; };
@@ -57,7 +62,7 @@ impl Index {
                 }
             }
         }
-        index
+        Some(index)
     }
     /// Patch leaf changes; directory moves and uncertain events require a full reconciliation.
     pub fn patch_leaves(&mut self, roots:&[Root], paths:&[PathBuf], limit:usize)->bool{
@@ -177,5 +182,9 @@ mod tests {
     #[test] fn long_press_rejected() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(600))); c.ctrl_down(1,t(650)); assert!(!c.ctrl_up(1,t(690))); }
     #[test] fn path_filter() { let i = sample(); assert_eq!(i.search("path:project ext:rs", 8).len(), 1); assert!(i.search("path:missing", 8).is_empty()); }
     #[test] fn incremental_leaf_updates(){let dir=std::env::temp_dir().join(format!("qf-patch-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();let roots=[Root{path:dir.clone(),apps:false}];let mut i=Index::build(&roots,100);let p=dir.join("new.txt");fs::write(&p,"x").unwrap();assert!(i.patch_leaves(&roots,&[p.clone()],100));assert_eq!(i.search("new",8).len(),1);fs::remove_file(&p).unwrap();assert!(i.patch_leaves(&roots,&[p],100));assert!(i.search("new",8).is_empty());let _=fs::remove_dir_all(dir);}
+    #[test] fn cancelled_scan_never_returns_partial_index() {
+        let root = Root { path: std::env::temp_dir(), apps: false };
+        assert!(Index::build_until(&[root], 100, || true).is_none());
+    }
     #[test] fn unicode() { assert!(fuzzy("tài liệu", "tli").is_some()); assert!(fuzzy("文件报告", "文报").is_some()); }
 }

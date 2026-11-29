@@ -1,7 +1,37 @@
-//! Catppuccin semantic tokens. Mocha is the default; Latte is the light option.
+//! Fynix semantic tokens and persisted Catppuccin appearance.
 use gpui::{App, Window, rgb};
 use gpui_component::{Theme, ThemeMode};
-use std::{fs,path::PathBuf};
+use std::{fs, path::PathBuf, sync::OnceLock};
+
+pub fn brand_tokens() -> &'static serde_json::Value {
+    static TOKENS: OnceLock<serde_json::Value> = OnceLock::new();
+    TOKENS.get_or_init(|| serde_json::from_str(include_str!("../assets/brand/tokens.json"))
+        .expect("valid embedded Fynix tokens"))
+}
+
+fn luminance(color: u32) -> f64 {
+    [(16, 0.2126), (8, 0.7152), (0, 0.0722)].iter().map(|&(shift, weight)| {
+        let value = ((color >> shift) & 255) as f64 / 255.;
+        weight * if value <= 0.04045 { value / 12.92 }
+            else { ((value + 0.055) / 1.055).powf(2.4) }
+    }).sum()
+}
+
+fn contrast(a: u32, b: u32) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn readable_muted(muted: u32, text: u32, backgrounds: [u32; 3]) -> u32 {
+    // Keep the brand token wherever it meets AA; otherwise move it toward the text tone.
+    (0..=4).map(|step| [0, 8, 16].iter().fold(0, |color, &shift| {
+        let a = (muted >> shift) & 255;
+        let b = (text >> shift) & 255;
+        color | (((a * (4 - step) + b * step + 2) / 4) << shift)
+    })).find(|&color| backgrounds.iter().all(|&bg| contrast(color, bg) >= 4.5))
+      .unwrap_or(text)
+}
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Default)]
 pub enum Flavor { Latte, Frappe, Macchiato, #[default] Mocha }
 #[derive(Clone,Copy)]
@@ -22,7 +52,7 @@ pub const ACCENTS:[(&str,[u32;4]);14]=[
     ("Blue",[0x1e66f5,0x8caaee,0x8aadf4,0x89b4fa]),
     ("Lavender",[0x7287fd,0xbabbf1,0xb7bdf8,0xb4befe]),
 ];
-pub const DEFAULT_ACCENT:usize=12;
+pub const DEFAULT_ACCENT:usize=3; // Mauve from the Fynix brand kit.
 pub fn load_accent()->usize {
     accent_path().and_then(|p|fs::read_to_string(p).ok()).and_then(|s|s.trim().parse::<usize>().ok()).filter(|i|*i<ACCENTS.len()).unwrap_or(DEFAULT_ACCENT)
 }
@@ -39,17 +69,30 @@ fn accent_path()->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPD
 impl Flavor {
     pub fn accent(self,index:usize)->u32{
         let column=match self{Self::Latte=>0,Self::Frappe=>1,Self::Macchiato=>2,Self::Mocha=>3};
-        ACCENTS[index.min(ACCENTS.len()-1)].1[column]
+        if index == DEFAULT_ACCENT { self.palette().accent } else { ACCENTS[index.min(ACCENTS.len()-1)].1[column] }
     }
     pub const ALL:[Self;4]=[Self::Latte,Self::Frappe,Self::Macchiato,Self::Mocha];
     pub fn name(self)->&'static str { match self { Self::Latte=>"Latte",Self::Frappe=>"Frappé",Self::Macchiato=>"Macchiato",Self::Mocha=>"Mocha" } }
     pub fn key(self)->&'static str { match self { Self::Latte=>"latte",Self::Frappe=>"frappe",Self::Macchiato=>"macchiato",Self::Mocha=>"mocha" } }
-    pub fn palette(self)->Palette { match self {
-        Self::Latte=>Palette{base:0xeff1f5,mantle:0xe6e9ef,surface:0xccd0da,surface1:0xbcc0cc,text:0x4c4f69,subtext:0x5c5f77,accent:0x1e66f5,red:0xd20f39},
-        Self::Frappe=>Palette{base:0x303446,mantle:0x292c3c,surface:0x414559,surface1:0x51576d,text:0xc6d0f5,subtext:0xb5bfe2,accent:0x8caaee,red:0xe78284},
-        Self::Macchiato=>Palette{base:0x24273a,mantle:0x1e2030,surface:0x363a4f,surface1:0x494d64,text:0xcad3f5,subtext:0xb8c0e0,accent:0x8aadf4,red:0xed8796},
-        Self::Mocha=>Palette{base:0x1e1e2e,mantle:0x181825,surface:0x313244,surface1:0x45475a,text:0xcdd6f4,subtext:0xbac2de,accent:0x89b4fa,red:0xf38ba8},
-    }}
+    pub fn palette(self) -> Palette {
+        static PALETTES: OnceLock<[Palette; 4]> = OnceLock::new();
+        PALETTES.get_or_init(|| Self::ALL.map(|flavor| {
+            let data = &brand_tokens()["themes"][flavor.key()];
+            let token = |key: &str| {
+                let value = data[key].as_str().and_then(|s| s.strip_prefix('#'))
+                    .filter(|s| s.len() == 6).and_then(|s| u32::from_str_radix(s, 16).ok());
+                value.unwrap_or_else(|| panic!("Invalid Fynix token {}.{key}", flavor.key()))
+            };
+            let mantle = [0xe6e9ef, 0x292c3c, 0x1e2030, 0x181825][flavor as usize];
+            let (base, surface, text) = (token("base"), token("surface"), token("text"));
+            let row = if flavor == Self::Latte { mantle } else { surface };
+            Palette {
+                base, mantle, surface, text,
+                surface1: token("border"), accent: token("primary"), red: token("error"),
+                subtext: readable_muted(token("muted"), text, [base, mantle, row]),
+            }
+        }))[self as usize]
+    }
     pub fn load()->Self { path().and_then(|p|fs::read_to_string(p).ok()).and_then(|s|Self::ALL.into_iter().find(|v|v.key()==s.trim())).unwrap_or_default() }
     pub fn save(self)->Result<(),String>{
         let p=path().ok_or("Settings directory unavailable.")?;
@@ -62,7 +105,26 @@ impl Flavor {
     pub fn apply(self,accent:usize,window:Option<&mut Window>,cx:&mut App){
         Theme::change(if self==Self::Latte{ThemeMode::Light}else{ThemeMode::Dark},window,cx);
         let p=self.palette();
+        #[cfg(windows)]
+        let (ui, paths) = {
+            static FONTS: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+            *FONTS.get_or_init(|| {
+                let fonts = &brand_tokens()["typography"];
+                let families = cx.text_system().all_font_names();
+                let available = |name: &&str| families.iter().any(|family| family == name);
+                let ui = [fonts["ui"].as_str().expect("Fynix UI font"), "Segoe UI Variable Text",
+                          "Segoe UI Variable", fonts["fallback"].as_str().expect("Fynix fallback font")]
+                    .into_iter().find(available).unwrap_or(".SystemUIFont");
+                let mono = fonts["mono"].as_str().expect("Fynix mono font");
+                (ui, if available(&mono) { mono } else { ui })
+            })
+        };
         let theme=Theme::global_mut(cx);
+        #[cfg(windows)]
+        {
+            theme.font_family = ui.into();
+            theme.mono_font_family = paths.into();
+        }
         theme.colors.background=rgb(p.base).into();
         theme.colors.foreground=rgb(p.text).into();
         theme.colors.muted_foreground=rgb(p.subtext).into();
@@ -75,5 +137,19 @@ impl Flavor {
 fn path()->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("QuickFind").join("appearance.txt"))}
 #[cfg(test)] mod tests {
     use super::*;
-    #[test] fn all_flavors_distinct(){assert_eq!(Flavor::default(),Flavor::Mocha);let unique:std::collections::HashSet<_>=Flavor::ALL.iter().map(|f|f.palette().base).collect();assert_eq!(unique.len(),4);}
+    #[test]
+    fn brand_palettes_preserve_roles_and_text_contrast() {
+        assert_eq!(Flavor::default().key(), brand_tokens()["defaultTheme"]);
+        assert_eq!(Flavor::Mocha.palette().accent, 0xcba6f7);
+        let unique: std::collections::HashSet<_> = Flavor::ALL.iter().map(|f| f.palette().base).collect();
+        assert_eq!(unique.len(), 4);
+        for flavor in Flavor::ALL {
+            let p = flavor.palette();
+            let row = if flavor == Flavor::Latte { p.mantle } else { p.surface };
+            for bg in [p.base, p.mantle, row] {
+                assert!(contrast(p.subtext, bg) >= 4.5, "{}", flavor.key());
+            }
+            assert!(contrast(p.red, p.base) >= 4.5, "{}", flavor.key());
+        }
+    }
 }

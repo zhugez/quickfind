@@ -1,7 +1,9 @@
 # Headless shell integration test; no real file associations are modified.
 $ErrorActionPreference='Stop'
-$exe=(Resolve-Path '.\target\release\quickfind-prototype.exe').Path
-$root=Join-Path ([IO.Path]::GetTempPath()) ('QuickFind launch '+[Guid]::NewGuid().ToString('N'))
+$exe=(Resolve-Path '.\target\release\Fynix.exe').Path
+$version=(Get-Item -LiteralPath $exe).VersionInfo
+if($version.ProductName -ne 'Fynix' -or $version.OriginalFilename -ne 'Fynix.exe' -or $version.FileVersion -notmatch '^\d+\.\d+\.\d+\.0$'){throw 'Fynix version metadata is missing or invalid.'}
+$root=Join-Path ([IO.Path]::GetTempPath()) ('Fynix launch '+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 try{
     $marker=Join-Path $root 'launched.txt'

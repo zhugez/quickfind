@@ -23,7 +23,7 @@ impl Provider {
 pub fn search(provider: Provider, query: &str) -> Result<Vec<Entry>, String> {
     if query.chars().count() > 2000 { return Err("Web query too long.".into()); }
     let key = std::env::var(provider.key()).ok().filter(|k| !k.trim().is_empty())
-        .ok_or_else(|| format!("Set {} in your environment before launching QuickFind.", provider.key()))?;
+        .ok_or_else(|| format!("Set {} in your environment before launching Fynix.", provider.key()))?;
     let client = Client::builder().timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none())
         .build().map_err(|_| "Unable to initialize HTTPS client.")?;

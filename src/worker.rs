@@ -5,13 +5,22 @@ pub struct Request{pub id:u64,pub query:String,pub rebuild:bool,pub web:Option<c
 pub fn submit_web(id:u64,provider:crate::web::Provider,query:String,tx:mpsc::Sender<Request>)->bool{
     tx.send(Request{id,query,rebuild:false,web:Some(provider)}).is_ok()
 }
-pub enum Reply{Indexed{count:usize,skipped:usize,capped:bool},Hits{id:u64,hits:Vec<Entry>},WebError{id:u64,message:String}}
-pub fn start()->(mpsc::Sender<Request>,async_channel::Receiver<Reply>){
+pub enum Reply{Indexed{count:usize,skipped:usize,capped:bool,cache_error:Option<String>},Hits{id:u64,hits:Vec<Entry>},WebError{id:u64,message:String}}
+pub struct Run(Arc<AtomicBool>);
+impl Drop for Run {
+    fn drop(&mut self) { self.0.store(true, Ordering::Release); }
+}
+// Serialize snapshot writes across settings changes. Old scans may finish an
+// in-flight write, but cannot replace a newer worker's snapshot.
+static CACHE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn start(options: quickfind_core::roots::Options, use_cache: bool)->(mpsc::Sender<Request>,async_channel::Receiver<Reply>,Run){
     let(tx,rx)=mpsc::channel::<Request>();let(reply,ui_rx)=async_channel::unbounded();
+    let stop = Arc::new(AtomicBool::new(false));
+    let scan_stop = stop.clone();
     thread::spawn(move||{
-        let options=quickfind_core::roots::parse(std::env::args_os().skip(1));
         let roots=quickfind_core::roots::roots(&options);
-        let cache=if std::env::args_os().any(|a|a=="--cache"){quickfind_core::cache::location()}else{None};
+        let cache=if use_cache{quickfind_core::cache::location()}else{None};
         let initial=cache.as_ref().and_then(|p|quickfind_core::cache::load(p,&roots,if options.all_drives{2_000_000}else{250_000}).ok());
         let scan_roots=roots.clone();let scan_cache=cache.clone();
         let limit=if options.all_drives{2_000_000}else{250_000};
@@ -22,17 +31,29 @@ pub fn start()->(mpsc::Sender<Request>,async_channel::Receiver<Reply>){
         }).ok();
         let mut partial=watcher.is_none();
         if let Some(w)=watcher.as_mut(){for r in &roots{if w.watch(&r.path,RecursiveMode::Recursive).is_err(){partial=true;}}}
-        let(scan_tx,scan_rx)=mpsc::sync_channel::<()>(1);let(index_tx,index_rx)=mpsc::sync_channel::<Index>(1);
-        thread::spawn(move||{while scan_rx.recv().is_ok(){let idx=Index::build(&scan_roots,limit);if let Some(p)=&scan_cache{let _=quickfind_core::cache::save(p,&scan_roots,&idx);}if index_tx.send(idx).is_err(){break;}}});
+        let(scan_tx,scan_rx)=mpsc::sync_channel::<()>(1);let(index_tx,index_rx)=mpsc::sync_channel::<(Index, Option<String>)>(1);
+        thread::spawn(move || while scan_rx.recv().is_ok() {
+            let stopped = || scan_stop.load(Ordering::Acquire);
+            let Some(idx) = Index::build_until(&scan_roots, limit, stopped) else { break };
+            let mut cache_error = None;
+            if let Some(path) = &scan_cache {
+                let _guard = CACHE_WRITE.lock().expect("cache writer");
+                if stopped() { break; }
+                if let Err(e) = quickfind_core::cache::save(path, &scan_roots, &idx) {
+                    cache_error = Some(format!("Could not save index cache: {e}"));
+                }
+            }
+            if index_tx.send((idx, cache_error)).is_err() { break; }
+        });
         let mut ready=initial.is_some();let mut index=initial.unwrap_or_default();let mut scanning=scan_tx.try_send(()).is_ok();
         let mut paths=std::collections::HashSet::new();
         let mut last_scan=Instant::now();let mut changed:Option<Instant>=None;let mut last_local:Option<(u64,String)>=None;let mut deferred=None;
         let(web_tx,web_rx)=mpsc::sync_channel::<Request>(1);let web_reply=reply.clone();
         thread::spawn(move||{while let Ok(req)=web_rx.recv(){if let Some(provider)=req.web{let result=match crate::web::search(provider,&req.query){Ok(hits)=>Reply::Hits{id:req.id,hits},Err(message)=>Reply::WebError{id:req.id,message}};if web_reply.send_blocking(result).is_err(){break;}}}});
         loop{
-            if let Ok(new_index)=index_rx.try_recv(){
+            if let Ok((new_index, cache_error))=index_rx.try_recv(){
                 index=new_index;ready=true;scanning=false;last_scan=Instant::now();
-                if reply.send_blocking(Reply::Indexed{count:index.len(),skipped:index.skipped,capped:index.capped}).is_err(){return;}
+                if reply.send_blocking(Reply::Indexed{count:index.len(),skipped:index.skipped,capped:index.capped,cache_error}).is_err(){return;}
                 if let Some((id,q))=&last_local{if reply.send_blocking(Reply::Hits{id:*id,hits:index.search(q,8)}).is_err(){return;}}
             }
             while let Ok(p)=change_rx.try_recv(){if paths.len()<4096{paths.insert(p);}else{dirty.store(true,Ordering::Release);}}
@@ -52,5 +73,5 @@ pub fn start()->(mpsc::Sender<Request>,async_channel::Receiver<Reply>){
             last_local=Some((req.id,req.query.clone()));
             if ready&&!req.rebuild&&reply.send_blocking(Reply::Hits{id:req.id,hits:index.search(&req.query,8)}).is_err(){break;}
         }
-    });(tx,ui_rx)
+    });(tx,ui_rx,Run(stop))
 }

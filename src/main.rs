@@ -3,19 +3,58 @@ mod native;
 mod worker;
 mod web;
 mod appearance;
+mod integration;
+mod settings;
+mod settings_view;
 use appearance::Flavor;
 use gpui::{prelude::*, *};
-use gpui_component::{input::{Input, InputEvent, InputState}, Root};
+use gpui_component::{button::{Button, ButtonVariants}, input::{Input, InputEvent, InputState}, ActiveTheme, Root, Sizable};
 use quickfind_core::{Entry, Kind};
 use std::sync::mpsc;
 use worker::{Reply, Request};
 
+const BRAND_ICON: &str = "brand/fynix-mark.png";
+
+struct BrandAssets;
+impl AssetSource for BrandAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        Ok((path == BRAND_ICON).then(|| std::borrow::Cow::Borrowed(
+            include_bytes!("../assets/brand/fynix-mark.png").as_slice(),
+        )))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(if path == "brand" { vec![BRAND_ICON.into()] } else { vec![] })
+    }
+}
+
+fn display_location(path: &std::path::Path) -> String {
+    use std::path::{Component, PathBuf};
+    let parts: Vec<_> = path.components().collect();
+    if parts.len() <= 4 {
+        return path.display().to_string();
+    }
+    let root: PathBuf = parts.iter()
+        .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+        .collect();
+    let tail: PathBuf = parts[parts.len() - 2..].iter().collect();
+    root.join("…").join(tail).display().to_string()
+}
+
 struct Launcher {
     input: Entity<InputState>,
     tx: mpsc::Sender<Request>,
+    worker: (worker::Run, Task<()>),
+    _desktop: Option<native::Desktop>,
+    settings: settings::Settings,
+    settings_error: Option<String>,
+    desktop_error: Option<String>,
+    settings_page: bool,
+    settings_focus: FocusHandle,
     generation: u64,
     results: Vec<Entry>,
     selected: usize,
+    results_scroll: ScrollHandle,
     status: String,
     pending: bool,
     indexed: bool,
@@ -31,25 +70,89 @@ struct Launcher {
 }
 impl Launcher {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find files, folders, applications…"));
-        let (tx, rx) = worker::start();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search files and apps"));
+        let (settings, settings_error) = match settings::Settings::load() {
+            Ok(settings) => (settings, None),
+            Err(err) => (settings::Settings::default(), Some(format!("Could not read settings: {err}"))),
+        };
+        let (tx, worker) = Self::start_worker(&settings, cx);
         let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, window, cx| {
             match event {
-                InputEvent::Change => this.query(state.read(cx).value().to_string(), false, cx),
+                InputEvent::Change => {
+                    this.query(state.read(cx).value().to_string(), false, cx);
+                }
                 InputEvent::PressEnter { .. } => this.enter(window, cx),
                 _ => {}
             }
         });
-        cx.spawn(async move |this, cx| {
+        let desktop = if context_mode() { None } else {
+            let (desktop, events) = native::start();
+            cx.spawn_in(window, async move |this, cx| {
+                while let Ok(event) = events.recv().await {
+                    if this.update_in(cx, |this, window, cx| {
+                        match event {
+                            native::DesktopEvent::Open => {
+                                native::restore(window);
+                                if !this.show_themes {
+                                    this.input.update(cx, |input, cx| input.focus(window, cx));
+                                }
+                            }
+                            native::DesktopEvent::Quit => this.quit(window, cx),
+                            native::DesktopEvent::Error(message) => {
+                                this.desktop_error = Some(message);
+                                native::restore(window);
+                            }
+                        }
+                        cx.notify();
+                    }).is_err() { break; }
+                }
+            }).detach();
+            Some(desktop)
+        };
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            if context_mode() { return true; }
+            weak.update(cx, |this, _| {
+                if this.can_hide_to_tray() {
+                    native::hide(window);
+                    false
+                } else { true }
+            }).unwrap_or(true)
+        });
+        let this = Self { input, tx, worker, _desktop: desktop, settings, settings_error, desktop_error: None, settings_page: false, settings_focus: cx.focus_handle().tab_stop(false), generation: 0, results: vec![], selected: 0, results_scroll: ScrollHandle::new(), status: "Indexing your folders…".into(), pending: false, indexed: false, flavor: Flavor::load(), accent: appearance::load_accent(), show_themes: false, preview: None, launching: false, launch_error: None, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
+        this.input.update(cx, |input, cx| input.focus(window, cx));
+        this
+    }
+
+    fn can_hide_to_tray(&self) -> bool {
+        self.settings.hide_to_tray && self.desktop_error.is_none()
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if context_mode() { self.quit(window, cx); }
+        else if self.can_hide_to_tray() { native::hide(window); }
+        else { window.minimize_window(); }
+    }
+
+    fn quit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self._desktop.take();
+        cx.quit();
+    }
+
+    fn start_worker(settings: &settings::Settings, cx: &mut Context<Self>) -> (mpsc::Sender<Request>, (worker::Run, Task<()>)) {
+        let (scope, cache) = settings.scope();
+        let (tx, rx, run) = worker::start(scope, cache);
+        let task = cx.spawn(async move |this, cx| {
             while let Ok(reply) = rx.recv().await {
                 if this.update(cx, |this, cx| {
                     match reply {
-                        Reply::Indexed { count, skipped, capped } => {
+                        Reply::Indexed { count, skipped, capped, cache_error } => {
                             this.indexed = true;
                             this.index_status = format!("{count} items indexed{}{}", if capped { " · limit reached" } else { "" }, if skipped > 0 { " · some paths skipped" } else { "" });
+                            if let Some(error) = cache_error { this.settings_error = Some(error); }
                             if web::Provider::parse(&this.input.read(cx).value().to_string()).is_none() { this.status = this.index_status.clone(); }
                         }
-                        Reply::Hits { id, hits } if id == this.generation => { let previous=this.results.get(this.selected).map(|e|e.path.clone());
+                        Reply::Hits { id, hits } if id == this.generation && !this.input.read(cx).value().trim().is_empty() => { let previous=this.results.get(this.selected).map(|e|e.path.clone());
                             this.results = hits; this.preview=None; this.selected = previous.and_then(|p|this.results.iter().position(|e|e.path==p)).unwrap_or(0); this.pending = false; this.status = if this.online_submitted { format!("{} web results · Enter to open", this.results.len()) } else { this.index_status.clone() }; }
                         Reply::WebError { id, message } if id == this.generation => { this.pending = false; this.status = message; this.online_submitted = false; }
                         _ => {}
@@ -57,31 +160,20 @@ impl Launcher {
                     cx.notify();
                 }).is_err() { break; }
             }
-        }).detach();
-        let hotkeys = if std::env::args_os().any(|a|a=="--context") { async_channel::bounded::<()>(1).1 } else { native::start() };
-        cx.spawn_in(window, async move |this, cx| {
-            while hotkeys.recv().await.is_ok() {
-                if this.update_in(cx, |this, window, cx| {
-                    native::restore(window);
-                    this.input.update(cx, |input, cx| input.focus(window, cx));
-                    cx.notify();
-                }).is_err() { break; }
-            }
-        }).detach();
-        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, flavor: Flavor::load(), accent: appearance::load_accent(), show_themes: false, preview: None, launching: false, launch_error: None, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
-        this.query(String::new(), false, cx);
-        this.input.update(cx, |input, cx| input.focus(window, cx));
-        this
+        });
+        (tx, (run, task))
     }
     fn query(&mut self, query: String, rebuild: bool, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
-        self.pending = true;
+        self.pending = !query.trim().is_empty();
         self.online_submitted = false;
         self.preview = None;
         self.launch_error = None;
         self.results.clear(); // Never execute a stale result while the new query is pending.
         self.selected = 0;
+        self.results_scroll.set_offset(point(px(0.), px(0.)));
         if rebuild { self.indexed = false; self.status = "Refreshing index…".into(); }
+        if !rebuild && !self.pending { cx.notify(); return; }
         if !rebuild && web::Provider::parse(&query).is_some() { self.pending = false; self.status = "Web search: press Enter to submit (sends query to provider).".into(); cx.notify(); return; }
         if self.tx.send(Request { id: self.generation, query, rebuild, web: None }).is_err() { self.status = "Search worker stopped. Restart the app.".into(); self.pending = false; }
         cx.notify();
@@ -89,6 +181,7 @@ impl Launcher {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.show_themes || self.launching { return; }
         let q = self.input.read(cx).value().to_string();
+        if q.trim().is_empty() { return; }
         if let Some((provider, query)) = web::Provider::parse(&q) {
             if !self.online_submitted {
                 self.online_submitted = true;
@@ -127,7 +220,7 @@ impl Launcher {
                 this.launching=false;
                 match result{
                     Ok(())=>{this.status="Opened.".into();if this.generation==generation{
-                        if std::env::args_os().any(|a|a=="--context"){cx.quit();}else{window.minimize_window();}
+                        this.dismiss(window,cx);
                     }},
                     Err(err)=>{this.launch_error=Some(err);}
                 }
@@ -164,31 +257,52 @@ impl Launcher {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Leave text editing and IME composition to the real GPUI input component.
         if event.keystroke.is_ime_in_progress() { return; }
+        let input_focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         match event.keystroke.key.as_str() {
-            "enter" => { self.enter(window,cx); }
-            "up" => { self.preview=None; self.selected = self.selected.saturating_sub(1); }
-            "down" => { self.preview=None; self.selected = (self.selected + 1).min(self.results.len().saturating_sub(1)); }
-            "escape" => { if self.preview.is_some(){self.preview=None;}else if self.show_themes { self.show_themes=false; } else if std::env::args_os().any(|a|a=="--context"){cx.quit();}else { window.minimize_window(); } },
+            "enter" if input_focused => self.enter(window, cx),
+            key @ ("up" | "down") if input_focused && !self.show_themes && !self.results.is_empty() => {
+                self.preview = None;
+                self.selected = if key == "up" { self.selected.saturating_sub(1) }
+                    else { (self.selected + 1).min(self.results.len() - 1) };
+                self.results_scroll.scroll_to_item(self.selected);
+            }
+            "escape" => {
+                if self.show_themes { self.toggle_options(window, cx); }
+                else if self.preview.is_some() { self.preview = None; }
+                else { self.dismiss(window, cx); }
+            }
             _ => return,
         }
-        cx.stop_propagation(); cx.notify();
+        cx.stop_propagation();
+        cx.notify();
     }
-    fn button(&self, id: &'static str, label: &'static str, cx: &Context<Self>, action: fn(&mut Self, &mut Window, &mut Context<Self>)) -> impl IntoElement {
-        let hover = self.flavor.palette().surface;
-        div().id(id).px_2().py_1().rounded_md().cursor_pointer().text_xs()
-            .hover(move |s| s.bg(rgb(hover))).child(label)
+
+    fn toggle_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_themes = !self.show_themes;
+        if self.show_themes {
+            if self.input.read(cx).focus_handle(cx).is_focused(window) || window.focused(cx).is_none() {
+                self.settings_focus.focus(window);
+            }
+        } else {
+            self.settings_page = false;
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn button(id: &'static str, label: &'static str, cx: &Context<Self>, action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Button {
+        Button::new(id).small().ghost().label(label).text_color(cx.theme().muted_foreground)
             .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
     }
-}
-impl Render for Launcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+
+    fn options(&self, cx: &Context<Self>) -> impl IntoElement {
         let p = self.flavor.palette();
-        let (bg,fg,muted,border,active,hover)=(p.base,p.text,p.subtext,p.surface1,p.surface,p.surface);
+        let hover = if self.flavor == Flavor::Latte { p.surface } else { p.surface1 };
         let themes = Flavor::ALL.into_iter().enumerate().map(|(i, flavor)| {
             let chosen = self.flavor == flavor;
             div().id(("flavor",i)).flex().items_center().gap_2().px_2().py_1().rounded_md().cursor_pointer()
                 .when(chosen, |s|s.bg(rgb(p.surface)))
-                .hover(move |s|s.bg(rgb(p.surface1)))
+                .hover(move |s|s.bg(rgb(hover)))
                 .child(div().w(px(12.)).h(px(12.)).rounded_md().bg(rgb(flavor.palette().accent)))
                 .child(flavor.name())
                 .on_click(cx.listener(move |this,_,window,cx|{
@@ -201,7 +315,7 @@ impl Render for Launcher {
         let accents = appearance::ACCENTS.iter().enumerate().map(|(i,(name,_))| {
             let color=self.flavor.accent(i); let chosen=self.accent==i;
             div().id(("accent",i)).flex().items_center().gap_2().px_2().py_2().rounded_md().cursor_pointer()
-                .when(chosen,|s|s.bg(rgb(p.surface))).hover(move |s|s.bg(rgb(p.surface1)))
+                .when(chosen,|s|s.bg(rgb(p.surface))).hover(move |s|s.bg(rgb(hover)))
                 .child(div().w(px(12.)).h(px(12.)).rounded_md().bg(rgb(color)))
                 .child(*name)
                 .on_click(cx.listener(move |this,_,window,cx|{
@@ -209,65 +323,172 @@ impl Render for Launcher {
                     if let Err(err)=appearance::save_accent(i){this.status=err;}cx.notify();
                 }))
         }).collect::<Vec<_>>();
-        let rows = self.results.iter().enumerate().map(|(i, hit)| {
-            let launch_hit=hit.clone();
-            let path = hit.path.display().to_string();
-            let selected = self.selected == i;
-            let accent = if selected { self.flavor.accent(self.accent) } else { p.subtext };
-            div().id(("result", i)).flex().items_center().gap_3().px_3().py_2().h(px(44.)).rounded_md()
-                .when(selected, |s| s.bg(rgb(active))).hover(|s| s.bg(rgb(hover))).cursor_pointer()
-                .child(div().flex().items_center().justify_center().w(px(36.)).h(px(26.)).text_xs().text_color(rgb(accent)).child(hit.kind.label()))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(hit.name.clone()))
-                    .child(div().text_xs().text_color(rgb(muted)).truncate().child(path)))
-                .when(selected, |s| s.child(div().text_xs().text_color(rgb(muted)).child("↵")))
-                .on_click(cx.listener(move |this, _, window, cx| { if !this.pending&&!this.show_themes{this.selected=i; this.launch(launch_hit.clone(),window,cx);} }))
-        }).collect::<Vec<_>>();
-        let empty = if !self.indexed { "Building local index…" } else if self.pending { "Searching…" } else if web::Provider::parse(&self.input.read(cx).value().to_string()).is_some() { "Press Enter to search the web. Results open in your browser." } else { "No matches. Try a shorter name or remove a filter." };
-        div().size_full().bg(rgb(bg)).text_color(rgb(fg)).flex().flex_col().p_3().gap_2()
-            .capture_key_down(cx.listener(Self::key))
-            .child(div().flex().items_center().justify_between().text_xs().text_color(rgb(muted))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(fg)).child("QuickFind"))
-                .child(div().flex().gap_1()
-                    .child(self.button("theme", self.flavor.name(), cx, |this, _, cx| { this.show_themes=!this.show_themes;cx.notify(); }))
-                    .child(self.button("refresh", "Refresh", cx, |this, _, cx| { let q = this.input.read(cx).value().to_string(); this.query(q, true, cx); }))
-                    .child(self.button("quit", "Quit", cx, |_, _, cx| cx.quit()))))
-            .child(div().w_full().child(Input::new(&self.input)))
-            .when(self.show_themes, |s|s.child(div().flex_1().flex().flex_col().gap_3().p_3().bg(rgb(p.mantle)).rounded_md()
-                .child(div().text_lg().font_weight(FontWeight::MEDIUM).child("Appearance"))
-                .child(div().text_sm().text_color(rgb(muted)).child("Catppuccin flavor"))
-                .child(div().flex().gap_2().children(themes))
-                .child(div().text_sm().text_color(rgb(muted)).child("Accent color"))
-                .child(div().flex().flex_wrap().gap_2().text_sm().children(accents))
-                .child(self.button("done","Done",cx,|this,window,cx|{this.show_themes=false;this.input.update(cx,|input,cx|input.focus(window,cx));cx.notify();}))))
-            .when(!self.show_themes && self.preview.is_none(), |s|s.child(div().text_xs().text_color(rgb(muted)).px_1().child("ext:pdf · path:projects · app: terminal · exa: rust"))
-            .child(div().flex_1().flex().flex_col().gap_1().overflow_hidden().when(rows.is_empty(), |s| s.child(div().p_4().text_sm().text_color(rgb(muted)).child(empty))).children(rows)))
-            .when(!self.show_themes&&self.preview.is_some(),|s|s.child(div().flex_1().overflow_hidden().p_3().bg(rgb(p.mantle)).rounded_md().text_sm().child(self.preview.clone().unwrap_or_default())))
-            .when(self.launch_error.is_some(),|s|s.child(div().p_2().rounded_md().bg(rgb(p.mantle)).text_sm().text_color(rgb(p.text)).child(self.launch_error.clone().unwrap_or_default())))
-            .child(div().border_t_1().border_color(rgb(border)).pt_2().flex().items_center().justify_between().gap_2().text_xs().text_color(rgb(muted))
-                .child(div().flex_1().truncate().child(self.status.clone()))
-                .child(self.button("open",if self.launching{"Opening…"}else{"Open"},cx,|this,window,cx|this.enter(window,cx)))
-                .child(self.button("preview","Preview",cx,|this,_,cx|this.preview_selected(cx)))
-                .child(self.button("copy", "Copy", cx, |this, _, cx| this.copy_selected(cx)))
-                .child(self.button("reveal", "Reveal", cx, |this, _, cx| this.reveal_selected(cx)))
-                .child("↑ ↓ Select · ↵ Open · Esc Hide"))
+        div().flex().flex_col().gap_2().px_3().py_2().text_sm().bg(rgb(p.mantle))
+            .child(div().flex().items_center().justify_between()
+                .child(div().flex().items_center().gap_2()
+                    .child(img(BRAND_ICON).size(px(24.)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Fynix")))
+                .when(!context_mode(), |s| s.child(Self::button("desktop-settings", "Desktop settings", cx, |this, window, cx| {
+                    this.settings_page = true;
+                    this.settings_focus.focus(window);
+                    cx.notify();
+                })))
+                .child(Self::button("refresh", "Refresh index", cx, |this, _, cx| {
+                    let q = this.input.read(cx).value().to_string();
+                    this.query(q, true, cx);
+                })))
+            .child(div().flex().flex_wrap().gap_1().children(themes))
+            .child(div().flex().flex_wrap().gap_1().children(accents))
+            .child(div().flex().items_center().gap_2().text_xs().text_color(rgb(p.subtext))
+                .child(div().flex_1().min_w_0().truncate().child(self.status.clone()))
+                .child(Self::button("quit", "Quit", cx, Self::quit)))
     }
 }
+
+const ROW_HEIGHT: f32 = 48.;
+const BAR_HEIGHT: f32 = 52.;
+
+impl Render for Launcher {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.flavor.palette();
+        let query = self.input.read(cx).value();
+        let generation = self.generation;
+        let show_results = !query.trim().is_empty() && !self.show_themes;
+        let has_results = !self.results.is_empty();
+        let row_tint = if self.flavor == Flavor::Latte { p.mantle } else { p.surface };
+        let (gutter, gap, kind_width) = (px(16.), px(12.), px(40.));
+        let text_width = (window.viewport_size().width - gutter * 2. - gap - kind_width).max(px(0.));
+        let rows = self.results.iter().enumerate().map(|(i, hit)| {
+            let launch_hit = hit.clone();
+            let selected = self.selected == i;
+            let location = if hit.kind == Kind::Web { hit.path.display().to_string() }
+                else { display_location(hit.path.parent().unwrap_or(&hit.path)) };
+            div().id(("result", i)).relative().flex().items_center().gap(gap).px(gutter).h(px(ROW_HEIGHT))
+                .rounded(px(8.))
+                .when(selected, |s| s.bg(rgb(row_tint)).child(div().absolute().left_1().top_2().bottom_2()
+                    .w(px(2.)).rounded_sm().bg(rgb(self.flavor.accent(self.accent)))))
+                .hover(move |s| s.bg(rgb(row_tint)))
+                .cursor_pointer()
+                .child(div().w(text_width).flex_none()
+                    .child(div().w_full().text_size(px(16.)).line_height(px(21.)).truncate().child(hit.name.clone()))
+                    .child(div().w_full().font_family(cx.theme().mono_font_family.clone()).text_size(px(13.)).line_height(px(18.)).text_color(rgb(p.subtext)).truncate().child(location)))
+                .child(div().w(kind_width).flex_none().text_right().text_size(px(13.)).line_height(px(18.)).text_color(rgb(p.subtext)).child(hit.kind.label()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.generation == generation && !this.pending && !this.show_themes
+                        && this.results.get(i).is_some_and(|hit| hit.path == launch_hit.path)
+                    {
+                        this.selected = i;
+                        this.launch(launch_hit.clone(), window, cx);
+                    }
+                }))
+        }).collect::<Vec<_>>();
+        let notice = if web::Provider::parse(&query).is_some() {
+            self.status.clone()
+        } else if !self.indexed {
+            self.index_status.clone()
+        } else if self.pending {
+            "Searching…".into()
+        } else {
+            "No matches. Try a shorter name.".into()
+        };
+        let list_cap = window.display(cx).map_or(px(ROW_HEIGHT * 8.), |display| {
+            (display.bounds().size.height * 0.65 - px(110.)).clamp(px(ROW_HEIGHT * 2.), px(ROW_HEIGHT * 8.))
+        });
+
+        // The large input supplies its own 16 px inset, matching the result gutter.
+        let bar = div().flex().items_center().h(px(BAR_HEIGHT)).pr_2().gap_2()
+            .child(div().flex_1().min_w_0()
+                .when(!self.show_themes, |bar| bar.child(Input::new(&self.input).large().appearance(false)
+                    .text_size(px(18.)).line_height(px(24.))))
+                .when(self.show_themes, |bar| bar.child(div().pl_4().font_weight(FontWeight::SEMIBOLD)
+                    .child(if self.settings_page { "Desktop settings" } else { "Settings" }))))
+            .child(Self::button("options", if self.show_themes { "Done" } else { "Settings" }, cx, Self::toggle_options));
+
+        let output = div().border_t_1().border_color(rgb(p.surface1))
+            .when(!has_results && self.launch_error.is_none(), |s| s.child(div().px_4().py_2().text_sm().text_color(rgb(p.subtext)).child(notice)))
+            .when(has_results && self.preview.is_none(), |s| s.child(div().id("results")
+                .max_h(list_cap).overflow_y_scroll().track_scroll(&self.results_scroll).children(rows)))
+            .when_some(self.preview.clone(), |s, preview| s.child(div().id("preview-text")
+                .max_h(list_cap).overflow_y_scroll().px_3().py_2().text_sm().child(preview)))
+            .when_some(self.launch_error.clone(), |s, error| s.child(div().px_3().py_2().text_sm().text_color(rgb(p.red)).child(error)))
+            .when(has_results, |s| s.child(div().flex().items_center().flex_wrap().gap_1().px_2().py_1()
+                .border_t_1().border_color(rgb(p.surface1))
+                .pl_4()
+                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(18.)).text_color(rgb(p.subtext)).child(self.status.clone()))
+                .child(Self::button("open", if self.launching { "Opening…" } else { "Open" }, cx, Self::enter))
+                .when(self.results.get(self.selected).is_some_and(|hit| hit.kind != Kind::Web), |s| s
+                    .child(Self::button("preview", if self.preview.is_some() { "Back" } else { "Preview" }, cx, |this, _, cx| this.preview_selected(cx)))
+                    .child(Self::button("reveal", "Reveal", cx, |this, _, cx| this.reveal_selected(cx))))
+                .child(Self::button("copy", "Copy", cx, |this, _, cx| this.copy_selected(cx)))));
+
+        // Measure the inner stack, not the viewport-sized root. Keep the top edge
+        // anchored while GPUI changes the native client height to fit each state.
+        div().size_full().bg(rgb(p.base)).text_color(rgb(p.text))
+            .track_focus(&self.settings_focus)
+            .capture_key_down(cx.listener(Self::key))
+            .on_children_prepainted(|children, window, cx| {
+                let height = children[0].size.height;
+                let viewport = window.viewport_size();
+                if (viewport.height - height).abs() >= px(1.) {
+                    window.defer(cx, move |window, _| window.resize(size(viewport.width, height)));
+                }
+            })
+            .child(div().w_full().flex().flex_col().flex_shrink_0()
+                .child(bar)
+                .when(self.show_themes, |s| s.child(div().border_t_1().border_color(rgb(p.surface1))
+                    .when(self.settings_page, |s| s.child(self.desktop_settings(list_cap, cx)))
+                    .when(!self.settings_page, |s| s.child(self.options(cx)))))
+                .when(show_results, |s| s.child(output)))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::display_location;
+    use std::path::{Component, PathBuf};
+
+    #[test]
+    fn deep_locations_keep_the_root_and_last_folders() {
+        let root = std::env::temp_dir();
+        let path = root.join("one").join("two").join("project").join("docs");
+        let root_prefix: PathBuf = root.components().take_while(|part|
+            matches!(part, Component::RootDir | Component::Prefix(_))
+        ).collect();
+        let expected = root_prefix.join("…").join("project").join("docs");
+        assert_eq!(display_location(&path), expected.display().to_string());
+    }
+}
+
+fn context_mode() -> bool {
+    std::env::args_os().any(|a| a == "--context")
+}
+
 fn main() {
     // Diagnostic entry point exercises exactly the same shell implementation as the UI.
     let mut args=std::env::args_os().skip(1);
     if let Some(flag)=args.next(){if flag=="--open"{let result=args.next().ok_or_else(||"Expected a path".to_string()).and_then(|p|native::open(std::path::Path::new(&p)));std::process::exit(if result.is_ok(){0}else{1});}}
-    let context_mode = std::env::args_os().any(|a|a=="--context");
-    let _instance = if context_mode { None } else { let Some(instance)=native::single_instance() else { return; }; Some(instance) };
-    Application::new().run(|cx: &mut App| {
+    let startup = std::env::args_os().any(|a| a == "--startup") && !context_mode();
+    let _instance = if context_mode() { None } else {
+        let Some(instance) = native::single_instance() else {
+            if !startup { native::wake(); }
+            return;
+        };
+        Some(instance)
+    };
+    Application::new().with_assets(BrandAssets).run(move |cx: &mut App| {
         gpui_component::init(cx);
         Flavor::load().apply(appearance::load_accent(),None,cx);
-        let bounds = Bounds::centered(None, size(px(650.), px(545.)), cx);
-        cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, is_resizable: false, ..Default::default() }, |window, cx| {
-            window.set_window_title("QuickFind Preview");
+        let mut bounds = Bounds::centered(None, size(px(580.), px(BAR_HEIGHT)), cx);
+        if let Some(display) = cx.primary_display() {
+            let screen = display.bounds();
+            bounds.size.width = bounds.size.width.min(screen.size.width - px(24.));
+            bounds.origin.x = screen.center().x - bounds.size.width / 2.;
+            bounds.origin.y = screen.top() + screen.size.height * 0.24;
+        }
+        cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, is_resizable: false, show: !startup, focus: !startup, ..Default::default() }, |window, cx| {
+            window.set_window_title("Fynix");
             let view = cx.new(|cx| Launcher::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         }).expect("Unable to open GPUI launcher");
-        cx.activate(true);
+        if !startup { cx.activate(true); }
     });
 }
