@@ -1,6 +1,10 @@
-# QuickFind — Windows launcher prototype
+# Fynix — Windows launcher prototype
 
-Temporary project name. Compact, Listary-inspired search popup written in Rust with GPUI and gpui-component. No WebView, no Everything, no network requests or external service in this prototype.
+![Fynix logo](assets/brand/icon.svg)
+
+**Find anything. Instantly.**
+
+Formerly QuickFind. See the [brand guidelines](docs/BRAND.md) and [design tokens](assets/brand/tokens.json). Compact, Listary-inspired search popup written in Rust with GPUI and gpui-component. No WebView, no Everything, no network requests or external service in this prototype.
 
 **Status:** Source-only v0.1 prototype. The authoring environment has no Rust compiler, internet access for dependency downloads, or Windows desktop; this source has not been compiled or executed. It is not a verified Windows binary. Windows CI is supplied but has not run. The first milestone is a successful build and desktop smoke test.
 
