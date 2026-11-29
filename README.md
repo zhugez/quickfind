@@ -60,3 +60,7 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 P0: Compile/smoke test, native focus and IME, hotkey cleanup and single-instance/tray, improved virtualized result list, per-user settings. P1: Independent MFT/USN engine (separate least-privilege indexer, ACL-aware results, safe journal restart/resync); full disk search and persistent index. P2: Explorer context search and Open/Save quick switch via Windows shell/UI automation, no arbitrary keystroke interception. P3: opt-in WSL, improve the four web providers with cancellation, Credential Manager, snippets, answer synthesis and live integration tests. P4: CLI/MCP. No simulated functionality or empty provider modules masquerading as implementation.
 
 References: https://docs.rs/gpui/0.2.2/gpui/ and https://docs.rs/gpui-component/0.5.1/gpui_component/ .
+
+## Incremental updates and preview (development)
+
+Ordinary leaf create/delete/rename events patch the in-memory index; uncertain events, directory moves and overflow trigger a full background reconciliation. `--cache` opts in to a per-user binary snapshot at `%LOCALAPPDATA%/QuickFind/index-v1.bin`; startup validates cached hits and immediately reconciles. Snapshots are written after complete scans, not every incremental edit. Delete the snapshot to clear it. The cache contains file paths, so avoid enabling it on shared or sensitive machines. Preview explicitly reads up to 4 KiB of supported plain text files or metadata; no active content. These features require Windows CI and runtime validation.

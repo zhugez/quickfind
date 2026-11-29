@@ -11,16 +11,21 @@ pub fn start()->(mpsc::Sender<Request>,async_channel::Receiver<Reply>){
     thread::spawn(move||{
         let options=quickfind_core::roots::parse(std::env::args_os().skip(1));
         let roots=quickfind_core::roots::roots(&options);
+        let cache=if std::env::args_os().any(|a|a=="--cache"){quickfind_core::cache::location()}else{None};
+        let initial=cache.as_ref().and_then(|p|quickfind_core::cache::load(p,&roots,if options.all_drives{2_000_000}else{250_000}).ok());
+        let scan_roots=roots.clone();let scan_cache=cache.clone();
         let limit=if options.all_drives{2_000_000}else{250_000};
         let dirty=Arc::new(AtomicBool::new(false));let flag=dirty.clone();
+        let (change_tx,change_rx)=mpsc::sync_channel::<std::path::PathBuf>(4096);
         let mut watcher=notify::recommended_watcher(move|event:notify::Result<notify::Event>|{
-            if event.as_ref().map(|e|!e.kind.is_access()).unwrap_or(true){flag.store(true,Ordering::Release);}
+            match event { Ok(e) if e.kind.is_access()=>{}, Ok(e) if !e.need_rescan()&&!e.paths.is_empty()=>{for p in e.paths{if quickfind_core::cache::location().and_then(|x|x.parent().map(|d|p.starts_with(d))).unwrap_or(false){continue;}if change_tx.try_send(p).is_err(){flag.store(true,Ordering::Release);break;}}}, _=>{flag.store(true,Ordering::Release);} }
         }).ok();
         let mut partial=watcher.is_none();
         if let Some(w)=watcher.as_mut(){for r in &roots{if w.watch(&r.path,RecursiveMode::Recursive).is_err(){partial=true;}}}
         let(scan_tx,scan_rx)=mpsc::sync_channel::<()>(1);let(index_tx,index_rx)=mpsc::sync_channel::<Index>(1);
-        thread::spawn(move||{while scan_rx.recv().is_ok(){if index_tx.send(Index::build(&roots,limit)).is_err(){break;}}});
-        let mut index=Index::default();let mut ready=false;let mut scanning=scan_tx.try_send(()).is_ok();
+        thread::spawn(move||{while scan_rx.recv().is_ok(){let idx=Index::build(&scan_roots,limit);if let Some(p)=&scan_cache{let _=quickfind_core::cache::save(p,&scan_roots,&idx);}if index_tx.send(idx).is_err(){break;}}});
+        let mut ready=initial.is_some();let mut index=initial.unwrap_or_default();let mut scanning=scan_tx.try_send(()).is_ok();
+        let mut paths=std::collections::HashSet::new();
         let mut last_scan=Instant::now();let mut changed:Option<Instant>=None;let mut last_local:Option<(u64,String)>=None;let mut deferred=None;
         let(web_tx,web_rx)=mpsc::sync_channel::<Request>(1);let web_reply=reply.clone();
         thread::spawn(move||{while let Ok(req)=web_rx.recv(){if let Some(provider)=req.web{let result=match crate::web::search(provider,&req.query){Ok(hits)=>Reply::Hits{id:req.id,hits},Err(message)=>Reply::WebError{id:req.id,message}};if web_reply.send_blocking(result).is_err(){break;}}}});
@@ -29,6 +34,13 @@ pub fn start()->(mpsc::Sender<Request>,async_channel::Receiver<Reply>){
                 index=new_index;ready=true;scanning=false;last_scan=Instant::now();
                 if reply.send_blocking(Reply::Indexed{count:index.len(),skipped:index.skipped,capped:index.capped}).is_err(){return;}
                 if let Some((id,q))=&last_local{if reply.send_blocking(Reply::Hits{id:*id,hits:index.search(q,8)}).is_err(){return;}}
+            }
+            while let Ok(p)=change_rx.try_recv(){if paths.len()<4096{paths.insert(p);}else{dirty.store(true,Ordering::Release);}}
+            if !scanning&&!paths.is_empty(){
+                let batch:Vec<_>=paths.drain().collect();
+                if !index.patch_leaves(&roots,&batch,limit){dirty.store(true,Ordering::Release);}else if let Some((id,q))=&last_local{
+                    if reply.send_blocking(Reply::Hits{id:*id,hits:index.search(q,8)}).is_err(){return;}
+                }
             }
             if dirty.swap(false,Ordering::AcqRel)&&changed.is_none(){changed=Some(Instant::now());}
             let due=changed.is_some_and(|t|t.elapsed()>=Duration::from_secs(2))&&last_scan.elapsed()>=Duration::from_secs(10);

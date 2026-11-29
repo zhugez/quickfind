@@ -1,4 +1,6 @@
 pub mod roots;
+pub mod cache;
+pub mod preview;
 use std::{collections::{BinaryHeap, HashSet}, cmp::Reverse, fs, path::{Path, PathBuf}, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,7 +24,7 @@ impl Entry {
 #[derive(Clone, Debug)]
 pub struct Root { pub path: PathBuf, pub apps: bool }
 #[derive(Default)]
-pub struct Index { entries: Vec<Entry>, pub skipped: usize, pub capped: bool }
+pub struct Index { entries: Vec<Entry>, pub skipped: usize, pub capped: bool, cached: bool }
 impl Index {
     pub fn len(&self) -> usize { self.entries.len() }
     pub fn is_empty(&self) -> bool { self.entries.is_empty() }
@@ -57,6 +59,37 @@ impl Index {
         }
         index
     }
+    /// Patch leaf changes; directory moves and uncertain events require a full reconciliation.
+    pub fn patch_leaves(&mut self, roots:&[Root], paths:&[PathBuf], limit:usize)->bool{
+        if self.cached||self.capped||paths.len()>4096{return false}
+        let changes:HashSet<PathBuf>=paths.iter().cloned().collect();
+        let mut additions=Vec::new();
+        for p in &changes{
+            if roots.iter().any(|r|r.path==*p){return false}
+            let Some(root)=roots.iter().filter(|r|p.starts_with(&r.path)).max_by_key(|r|r.path.components().count())else{continue};
+            if p.ancestors().take_while(|a|*a!=root.path).any(excluded){continue}
+            let mut safe=true;for ancestor in p.ancestors().skip(1).take_while(|a|*a!=root.path){
+                if !fs::symlink_metadata(ancestor).is_ok_and(|m|m.is_dir()&&!is_link(&m)){safe=false;break}
+            }
+            if !safe{return false}
+            match fs::symlink_metadata(p){
+                Ok(m) if m.is_dir()=>return false,
+                Ok(m) if m.is_file()&&!is_link(&m)=>{
+                    let kind=if root.apps{if p.extension().is_some_and(|e|e.eq_ignore_ascii_case("lnk")){Kind::App}else{continue}}else{Kind::File};
+                    additions.push(Entry::new(p.clone(),kind));
+                }
+                Ok(_)=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(_)=>return false,
+            }
+        }
+        // A deletion of an indexed folder or a directory containing indexed descendants is not a leaf event.
+        if self.entries.iter().any(|e|(e.kind==Kind::Folder&&changes.contains(&e.path))||e.path.ancestors().skip(1).any(|a|changes.contains(a))){return false}
+        self.entries.retain(|e|!changes.contains(&e.path));
+        self.entries.extend(additions);
+        if self.entries.len()>limit{self.entries.truncate(limit);self.capped=true;return false}
+        true
+    }
     pub fn search(&self, query: &str, limit: usize) -> Vec<Entry> {
         if limit == 0 { return vec![]; }
         let q = Query::parse(query);
@@ -70,7 +103,7 @@ impl Index {
         }
         let mut hits: Vec<_> = heap.into_iter().map(|x| x.0).collect();
         hits.sort_unstable_by(|a,b| b.cmp(a));
-        hits.into_iter().map(|(_, Reverse(id))| self.entries[id].clone()).collect()
+        hits.into_iter().map(|(_, Reverse(id))| &self.entries[id]).filter(|e|!self.cached||cache::visible(e)).cloned().collect()
     }
 }
 fn is_link(meta: &fs::Metadata) -> bool {
@@ -143,5 +176,6 @@ mod tests {
     #[test] fn ctrl_taps_not_chords() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(70))); c.ctrl_down(1,t(150)); assert!(c.ctrl_up(1,t(200))); c.ctrl_down(1,t(300)); c.other_down(); assert!(!c.ctrl_up(1,t(350))); c.ctrl_down(1,t(400)); assert!(!c.ctrl_up(1,t(450))); }
     #[test] fn long_press_rejected() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(600))); c.ctrl_down(1,t(650)); assert!(!c.ctrl_up(1,t(690))); }
     #[test] fn path_filter() { let i = sample(); assert_eq!(i.search("path:project ext:rs", 8).len(), 1); assert!(i.search("path:missing", 8).is_empty()); }
+    #[test] fn incremental_leaf_updates(){let dir=std::env::temp_dir().join(format!("qf-patch-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();let roots=[Root{path:dir.clone(),apps:false}];let mut i=Index::build(&roots,100);let p=dir.join("new.txt");fs::write(&p,"x").unwrap();assert!(i.patch_leaves(&roots,&[p.clone()],100));assert_eq!(i.search("new",8).len(),1);fs::remove_file(&p).unwrap();assert!(i.patch_leaves(&roots,&[p],100));assert!(i.search("new",8).is_empty());let _=fs::remove_dir_all(dir);}
     #[test] fn unicode() { assert!(fuzzy("tài liệu", "tli").is_some()); assert!(fuzzy("文件报告", "文报").is_some()); }
 }

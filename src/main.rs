@@ -22,6 +22,7 @@ struct Launcher {
     flavor: Flavor,
     accent: usize,
     show_themes: bool,
+    preview: Option<String>,
     online_submitted: bool,
     index_status: String,
     _subscription: Subscription,
@@ -46,7 +47,7 @@ impl Launcher {
                             this.index_status = format!("{count} items indexed{}{}", if capped { " · limit reached" } else { "" }, if skipped > 0 { " · some paths skipped" } else { "" });
                             if web::Provider::parse(&this.input.read(cx).value().to_string()).is_none() { this.status = this.index_status.clone(); }
                         }
-                        Reply::Hits { id, hits } if id == this.generation => { this.results = hits; this.selected = 0; this.pending = false; this.status = if this.online_submitted { format!("{} web results · Enter to open", this.results.len()) } else { this.index_status.clone() }; }
+                        Reply::Hits { id, hits } if id == this.generation => { this.results = hits; this.preview=None; this.selected = 0; this.pending = false; this.status = if this.online_submitted { format!("{} web results · Enter to open", this.results.len()) } else { this.index_status.clone() }; }
                         Reply::WebError { id, message } if id == this.generation => { this.pending = false; this.status = message; this.online_submitted = false; }
                         _ => {}
                     }
@@ -64,7 +65,7 @@ impl Launcher {
                 }).is_err() { break; }
             }
         }).detach();
-        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, flavor: Flavor::load(), accent: appearance::load_accent(), show_themes: false, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
+        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, flavor: Flavor::load(), accent: appearance::load_accent(), show_themes: false, preview: None, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
         this.query(String::new(), false, cx);
         this.input.update(cx, |input, cx| input.focus(window, cx));
         this
@@ -73,6 +74,7 @@ impl Launcher {
         self.generation = self.generation.wrapping_add(1);
         self.pending = true;
         self.online_submitted = false;
+        self.preview = None;
         self.results.clear(); // Never execute a stale result while the new query is pending.
         self.selected = 0;
         if rebuild { self.indexed = false; self.status = "Refreshing index…".into(); }
@@ -118,13 +120,25 @@ impl Launcher {
             self.status = "Copied path or URL.".into(); cx.notify();
         }
     }
+    fn preview_selected(&mut self,cx:&mut Context<Self>){
+        if self.pending||self.show_themes{return;}
+        if self.preview.is_some(){self.preview=None;cx.notify();return;}
+        if let Some(hit)=self.results.get(self.selected).filter(|h|h.kind!=Kind::Web){
+            let path=hit.path.clone();let id=self.generation;let selected=self.selected;
+            self.preview=Some("Loading preview…".into());cx.notify();
+            cx.spawn(async move |this,cx|{
+                let value=cx.background_executor().spawn(async move{quickfind_core::preview::read(&path).unwrap_or_else(|e|format!("Preview unavailable: {e}"))}).await;
+                let _=this.update(cx,|this,cx|{if this.generation==id&&this.selected==selected&&this.preview.is_some(){this.preview=Some(value);cx.notify();}});
+            }).detach();
+        }
+    }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Leave text editing and IME composition to the real GPUI input component.
         if event.keystroke.is_ime_in_progress() { return; }
         match event.keystroke.key.as_str() {
-            "up" => { self.selected = self.selected.saturating_sub(1); }
-            "down" => { self.selected = (self.selected + 1).min(self.results.len().saturating_sub(1)); }
-            "escape" => { if self.show_themes { self.show_themes=false; } else { window.minimize_window(); } },
+            "up" => { self.preview=None; self.selected = self.selected.saturating_sub(1); }
+            "down" => { self.preview=None; self.selected = (self.selected + 1).min(self.results.len().saturating_sub(1)); }
+            "escape" => { if self.preview.is_some(){self.preview=None;}else if self.show_themes { self.show_themes=false; } else { window.minimize_window(); } },
             _ => return,
         }
         cx.stop_propagation(); cx.notify();
@@ -195,10 +209,12 @@ impl Render for Launcher {
                 .child(div().text_sm().text_color(rgb(muted)).child("Accent color"))
                 .child(div().flex().flex_wrap().gap_2().text_sm().children(accents))
                 .child(self.button("done","Done",cx,|this,window,cx|{this.show_themes=false;this.input.update(cx,|input,cx|input.focus(window,cx));cx.notify();}))))
-            .when(!self.show_themes, |s|s.child(div().text_xs().text_color(rgb(muted)).px_1().child("ext:pdf · path:projects · app: terminal · exa: rust"))
+            .when(!self.show_themes && self.preview.is_none(), |s|s.child(div().text_xs().text_color(rgb(muted)).px_1().child("ext:pdf · path:projects · app: terminal · exa: rust"))
             .child(div().flex_1().flex().flex_col().gap_1().overflow_hidden().when(rows.is_empty(), |s| s.child(div().p_4().text_sm().text_color(rgb(muted)).child(empty))).children(rows)))
+            .when(!self.show_themes&&self.preview.is_some(),|s|s.child(div().flex_1().overflow_hidden().p_3().bg(rgb(p.mantle)).rounded_md().text_sm().child(self.preview.clone().unwrap_or_default())))
             .child(div().border_t_1().border_color(rgb(border)).pt_2().flex().items_center().justify_between().gap_2().text_xs().text_color(rgb(muted))
                 .child(div().flex_1().truncate().child(self.status.clone()))
+                .child(self.button("preview","Preview",cx,|this,_,cx|this.preview_selected(cx)))
                 .child(self.button("copy", "Copy", cx, |this, _, cx| this.copy_selected(cx)))
                 .child(self.button("reveal", "Reveal", cx, |this, _, cx| this.reveal_selected(cx)))
                 .child("↑ ↓ Select · ↵ Open · Esc Hide"))
