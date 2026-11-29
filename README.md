@@ -10,8 +10,8 @@ Use native Windows PowerShell (not WSL) and install Rust stable MSVC via https:/
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
-cargo test -p quickfind-core
-cargo build --release -p quickfind-prototype
+cargo test --workspace --release
+cargo build --workspace --release --bins
 .\target\release\quickfind-prototype.exe
 ```
 
@@ -37,7 +37,7 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 
 ## CLI
 
-`quickfind-cli.exe --root D:\Projects --json ext:rs pingloom` returns local search results as JSON. CLI builds its own index per invocation; it does not share the desktop index. `--limit`, `--all-drives`, and `--wsl` are supported. A second desktop launcher instance exits without activating the first.
+`quickfind-cli.exe --root D:\Projects --json ext:rs pingloom` returns local search results as JSON. The CLI is a separate workspace crate (`cargo build -p quickfind-cli --release`), without desktop or HTTP dependencies. CLI builds its own index per invocation; it does not share the desktop index. `--limit`, `--all-drives`, and `--wsl` are supported. A second desktop launcher instance exits without activating the first.
 
 ## Architecture
 
