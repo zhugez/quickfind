@@ -1,8 +1,10 @@
 # Fynix
 
+![Fynix logo](assets/brand/icon.svg)
+
 **Find anything. Instantly.**
 
-Fynix is a compact Windows launcher built with Rust and GPUI. It searches file names and Start Menu shortcuts locally. Web queries go to a provider only when you submit them explicitly. See the [brand guidelines](docs/BRAND.md).
+Fynix, formerly QuickFind, is a compact Windows launcher built with Rust and GPUI. It searches file names and Start Menu shortcuts locally. Web queries go to a provider only when you submit them explicitly. See the [brand guidelines](docs/BRAND.md) and [design tokens](assets/brand/tokens.json).
 
 **Status:** v0.3 development preview. The Windows x64 build, shortcut tests, and basic desktop search passed locally. This revision still needs GitHub CI and the full manual checklist.
 
