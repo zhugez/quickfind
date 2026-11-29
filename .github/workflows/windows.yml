@@ -23,6 +23,8 @@ jobs:
         run: cargo test --workspace --release --timings
       - name: Build desktop and CLI
         run: cargo build --workspace --release --bins --timings
+      - name: Windows shell launch integration
+        run: .\scripts\test-launch.ps1
       - name: CLI smoke test
         run: .\target\release\quickfind-cli.exe --help
       - uses: actions/upload-artifact@v4

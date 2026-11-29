@@ -68,3 +68,7 @@ References: https://docs.rs/gpui/0.2.2/gpui/ and https://docs.rs/gpui-component/
 ## Incremental updates and preview (development)
 
 Ordinary leaf create/delete/rename events patch the in-memory index; uncertain events, directory moves and overflow trigger a full background reconciliation. `--cache` opts in to a per-user binary snapshot at `%LOCALAPPDATA%/QuickFind/index-v1.bin`; startup validates cached hits and immediately reconciles. Snapshots are written after complete scans, not every incremental edit. Delete the snapshot to clear it. The cache contains file paths, so avoid enabling it on shared or sensitive machines. Preview explicitly reads up to 4 KiB of supported plain text files or metadata; no active content. These features require Windows CI and runtime validation.
+
+## Opening items / diagnostics
+
+Enter, clicking a search result, or the Open button dispatches the selected target to a separate COM-initialized Windows shell thread. Windows registered file associations and shortcuts are used; the launcher only minimizes after the shell accepts the request. Errors remain visible. Paste an absolute path and press Enter to open it directly, even before indexing finishes. `quickfind-prototype.exe --open "C:\\path\\file.txt"` provides a diagnostic exit status (0 accepted, 1 rejected). CI runs a controlled `.lnk` that writes a marker and checks missing-target rejection. Interactive GPUI keyboard/mouse and normal file associations still require desktop smoke tests.

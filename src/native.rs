@@ -5,7 +5,7 @@ mod win {
     use std::os::windows::process::CommandExt;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, time::Instant};
-    use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{VK_LCONTROL, VK_RCONTROL, VK_CONTROL}, Shell::ShellExecuteW, WindowsAndMessaging::*}};
+    use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{VK_LCONTROL, VK_RCONTROL, VK_CONTROL}, Shell::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_NOASYNC, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS}, WindowsAndMessaging::*}};
     thread_local! { static STATE: RefCell<Option<(DoubleCtrl, Instant, async_channel::Sender<()>)>> = const { RefCell::new(None) }; }
     pub struct Instance(HANDLE);
     impl Drop for Instance { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
@@ -61,23 +61,58 @@ mod win {
         arg.push(path.as_os_str()); arg.push("\"");
         std::process::Command::new("explorer.exe").raw_arg(arg).spawn().map(|_| ()).map_err(|_| "Unable to open Explorer.".into())
     }
+    // Shell extensions and .lnk resolution may require a COM STA. Only call from a
+    // dedicated launch thread (or the standalone diagnostic command).
+    struct ComSta;
+    impl Drop for ComSta {
+        fn drop(&mut self) { unsafe { windows_sys::Win32::System::Com::CoUninitialize(); } }
+    }
+    fn shell(target: &std::ffi::OsStr, directory: Option<&Path>) -> Result<(), String> {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+        let hr=unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE) as u32) };
+        if hr<0 { return Err(format!("Windows COM initialization failed (0x{:08X}).",hr as u32)); }
+        let _com=ComSta;
+        let file:Vec<u16>=target.encode_wide().chain(Some(0)).collect();
+        if file[..file.len()-1].contains(&0){return Err("Invalid target path.".into());}
+        let dir=directory.map(|p|p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>());
+        let mut info:SHELLEXECUTEINFOW=unsafe{std::mem::zeroed()};
+        info.cbSize=std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask=SEE_MASK_NOASYNC|SEE_MASK_FLAG_NO_UI|SEE_MASK_NOCLOSEPROCESS;
+        // Null verb selects the registered default action, including shortcuts and documents.
+        info.lpFile=file.as_ptr();
+        info.lpDirectory=dir.as_ref().map_or(std::ptr::null(),|d|d.as_ptr());
+        info.nShow=SW_SHOWNORMAL;
+        let ok=unsafe{ShellExecuteExW(&mut info)};
+        if ok==0 {
+            let error=std::io::Error::last_os_error();
+            let recovery=match error.raw_os_error(){
+                Some(2|3)=>"The target no longer exists. Refresh the index.",
+                Some(5)=>"Access denied. Check the item's permissions.",
+                Some(1155)=>"No default application is associated with this file. Set one in Windows Settings.",
+                Some(740)=>"This application requires elevation. Open it manually if appropriate.",
+                _=>"Try opening the item from Explorer.",
+            };
+            return Err(format!("{} Windows error: {}",recovery,error));
+        }
+        if !info.hProcess.is_null(){unsafe{CloseHandle(info.hProcess);}}
+        Ok(())
+    }
     pub fn open_web(raw: &str) -> Result<(), String> {
-        let url = reqwest::Url::parse(raw).map_err(|_| "Invalid URL.")?;
-        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+        let url=reqwest::Url::parse(raw).map_err(|_|"Invalid URL.")?;
+        if !matches!(url.scheme(),"http"|"https")||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some(){
             return Err("Only HTTP(S) links without embedded credentials are allowed.".into());
         }
-        let wide: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
-        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-        let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
-        if result <= 32 { Err(format!("Windows could not open link ({result}).")) } else { Ok(()) }
+        shell(std::ffi::OsStr::new(url.as_str()),None)
     }
     pub fn open(path: &Path) -> Result<(), String> {
-        if !path.exists() { return Err("File was moved, removed, or is inaccessible. Refresh the index.".into()); }
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-        let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), wide.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) } as isize;
-        if result <= 32 { Err(format!("Windows could not open this item (ShellExecuteW {result}).")) } else { Ok(()) }
+        if !path.is_absolute(){return Err("Expected an absolute local path.".into());}
+        let m=std::fs::metadata(path).map_err(|e|format!("Cannot access this item. Refresh the index. {e}"))?;
+        if !m.is_file()&&!m.is_dir(){return Err("Not a file or folder.".into());}
+        // Keep the target's original spelling: canonicalize() can create a verbatim
+        // path that older Shell handlers cannot open.
+        shell(path.as_os_str(),path.parent())
     }
+
 }
 #[cfg(windows)] pub use win::*;
 #[cfg(not(windows))] pub fn start() -> async_channel::Receiver<()> { async_channel::bounded::<()>(1).1 }
