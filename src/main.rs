@@ -19,6 +19,7 @@ struct Launcher {
     indexed: bool,
     dark: bool,
     online_submitted: bool,
+    index_status: String,
     _subscription: Subscription,
 }
 impl Launcher {
@@ -38,9 +39,10 @@ impl Launcher {
                     match reply {
                         Reply::Indexed { count, skipped, capped } => {
                             this.indexed = true;
-                            this.status = format!("{count} items indexed{}{}", if capped { " · limit reached" } else { "" }, if skipped > 0 { " · some paths skipped" } else { "" });
+                            this.index_status = format!("{count} items indexed{}{}", if capped { " · limit reached" } else { "" }, if skipped > 0 { " · some paths skipped" } else { "" });
+                            if web::Provider::parse(&this.input.read(cx).value().to_string()).is_none() { this.status = this.index_status.clone(); }
                         }
-                        Reply::Hits { id, hits } if id == this.generation => { this.results = hits; this.selected = 0; this.pending = false; }
+                        Reply::Hits { id, hits } if id == this.generation => { this.results = hits; this.selected = 0; this.pending = false; this.status = if this.online_submitted { format!("{} web results · Enter to open", this.results.len()) } else { this.index_status.clone() }; }
                         Reply::WebError { id, message } if id == this.generation => { this.pending = false; this.status = message; this.online_submitted = false; }
                         _ => {}
                     }
@@ -58,7 +60,7 @@ impl Launcher {
                 }).is_err() { break; }
             }
         }).detach();
-        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, dark: true, online_submitted: false, _subscription: subscription };
+        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, dark: true, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
         this.query(String::new(), false, cx);
         this.input.update(cx, |input, cx| input.focus(window, cx));
         this
@@ -96,6 +98,19 @@ impl Launcher {
                 Ok(()) => window.minimize_window(),
                 Err(err) => { self.status = err; cx.notify(); }
             }
+        }
+    }
+    fn reveal_selected(&mut self, cx: &mut Context<Self>) {
+        if self.pending { return; }
+        if let Some(hit) = self.results.get(self.selected).filter(|hit| hit.kind != Kind::Web) {
+            if let Err(err) = native::reveal(&hit.path) { self.status = err; cx.notify(); }
+        }
+    }
+    fn copy_selected(&mut self, cx: &mut Context<Self>) {
+        if self.pending { return; }
+        if let Some(hit) = self.results.get(self.selected) {
+            cx.write_to_clipboard(ClipboardItem::new_string(hit.path.to_string_lossy().into_owned()));
+            self.status = "Copied path or URL.".into(); cx.notify();
         }
     }
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -149,7 +164,9 @@ impl Render for Launcher {
             .child(div().flex_1().flex().flex_col().gap_1().overflow_hidden().when(rows.is_empty(), |s| s.child(div().p_4().text_sm().text_color(rgb(muted)).child(empty))).children(rows))
             .child(div().border_t_1().border_color(rgb(border)).pt_2().flex().items_center().justify_between().gap_2().text_xs().text_color(rgb(muted))
                 .child(div().flex_1().truncate().child(self.status.clone()))
-                .child("↑ ↓  Select    ↵ Open    Esc Hide"))
+                .child(self.button("copy", "Copy", cx, |this, _, cx| this.copy_selected(cx)))
+                .child(self.button("reveal", "Reveal", cx, |this, _, cx| this.reveal_selected(cx)))
+                .child("↑ ↓ Select · ↵ Open · Esc Hide"))
     }
 }
 fn main() {

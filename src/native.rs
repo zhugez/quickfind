@@ -2,6 +2,7 @@
 #[cfg(windows)]
 mod win {
     use quickfind_core::DoubleCtrl;
+    use std::os::windows::process::CommandExt;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, time::Instant};
     use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{VK_LCONTROL, VK_RCONTROL, VK_CONTROL}, Shell::ShellExecuteW, WindowsAndMessaging::*}};
@@ -40,6 +41,14 @@ mod win {
         }}
         window.activate_window();
     }
+    pub fn reveal(path: &Path) -> Result<(), String> {
+        if !path.exists() { return Err("Item is no longer available.".into()); }
+        // A filesystem path cannot contain double quotes on Windows; reject anyway.
+        if path.to_string_lossy().contains('"') { return Err("Invalid file path.".into()); }
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(path.as_os_str()); arg.push("\"");
+        std::process::Command::new("explorer.exe").raw_arg(arg).spawn().map(|_| ()).map_err(|_| "Unable to open Explorer.".into())
+    }
     pub fn open_web(raw: &str) -> Result<(), String> {
         let url = reqwest::Url::parse(raw).map_err(|_| "Invalid URL.")?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
@@ -64,3 +73,5 @@ mod win {
 #[cfg(not(windows))] pub fn open(_: &std::path::Path) -> Result<(), String> { Err("This prototype targets Windows.".into()) }
 
 #[cfg(not(windows))] pub fn open_web(_: &str) -> Result<(), String> { Err("This prototype targets Windows.".into()) }
+
+#[cfg(not(windows))] pub fn reveal(_: &std::path::Path) -> Result<(), String> { Err("This prototype targets Windows.".into()) }

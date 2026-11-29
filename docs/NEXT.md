@@ -1,7 +1,7 @@
 # Release gates
 
 - [ ] Green Windows CI and actual Windows 11 smoke test (including Vietnamese IME, DPI and hotkey).
-- [ ] Restore coalesced local search while preserving explicit online requests; benchmark p95 and memory.
+- [ ] Benchmark coalesced local search and explicit online requests for p95 and memory.
 - [ ] Persist index with versioning, safe cache ACLs and atomic replacement.
 - [ ] MFT/USN indexer: volume identity, journal gaps, rename/delete, hardlinks, ACL-aware result filtering; standard-user UI; fallback scan.
 - [ ] Explorer context search and Quick Switch: supported dialog matrix, no global capture of text, preserve user input.

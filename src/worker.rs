@@ -23,9 +23,15 @@ pub fn start() -> (mpsc::Sender<Request>, async_channel::Receiver<Reply>) {
         let (web_tx, web_rx) = mpsc::sync_channel::<Request>(1);
         let web_reply = reply.clone();
         thread::spawn(move || { while let Ok(req) = web_rx.recv() { if let Some(provider) = req.web { let result = match crate::web::search(provider, &req.query) { Ok(hits) => Reply::Hits { id:req.id, hits }, Err(message) => Reply::WebError { id:req.id, message } }; if web_reply.send_blocking(result).is_err() { break; } } } });
-        while let Ok(req) = rx.recv() {
+        let mut deferred = None;
+        while let Some(mut req) = deferred.take().or_else(|| rx.recv().ok()) {
             // Explicit web submissions are never triggered by typing. A bounded worker prevents request storms.
             if req.web.is_some() { let id = req.id; if web_tx.try_send(req).is_err() { let _ = reply.send_blocking(Reply::WebError { id, message: "Web search busy. Try again shortly.".into() }); } continue; }
+            // Coalesce local requests only; preserve the ordering of explicit web submissions.
+            while let Ok(next) = rx.try_recv() {
+                if next.web.is_some() { deferred = Some(next); break; }
+                req = Request { rebuild: req.rebuild || next.rebuild, ..next };
+            }
             if req.rebuild { index = Index::build(&roots, 250_000); if announce(&index).is_err() { return; } }
             let hits = index.search(&req.query, 8);
             if reply.send_blocking(Reply::Hits { id: req.id, hits }).is_err() { break; }

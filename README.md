@@ -31,13 +31,14 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 - `ext:pdf`, `app: terminal`, `dir: projects`, `file: notes` filter the search.
 - Up/Down selects; Enter or click opens with Windows ShellExecuteW. Escape minimizes. Double-tap Ctrl restores the window using a non-blocking Windows low-level keyboard hook. If foreground activation is refused by Windows, use the taskbar. Quit exits the process. Refresh rebuilds the index. Light/Dark changes theme.
 - Hotkey hook records only the Ctrl tap timing/state and whether another key interrupted it, never key history or text. It forwards every event; no hooks into other processes, no injected input.
+- Copy copies the selected path/URL; Reveal selects a local item in Explorer.
 - `path:projects ext:rs` filters paths. Local queries stay local.
 - Optional web search: set `EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, or `PARALLEL_API_KEY` in the launching process environment (never commit secrets). Type `exa: rust`, `tavily: rust`, `brave: rust`, or `parallel: rust`, then press Enter to send that query to the named provider. The next Enter opens the selected HTTP(S) link. Each request may incur provider charges. No AI-generated answer, persistent key storage or live API validation yet. The web worker is bounded and time-limited; stale replies are ignored by generation.
 
 ## Architecture
 
 - `core/src/lib.rs`: filesystem index, top-K ranking, query filters, pure Ctrl gesture state machine, four unit tests.
-- `src/worker.rs`: background scan and search, generation IDs and bounded dedicated web worker. No UI-thread filesystem scan.
+- `src/worker.rs`: background scan and search, coalesced local requests, generation IDs and bounded dedicated web worker. No UI-thread filesystem scan.
 - `src/main.rs`: GPUI input, compact 8-result list, status, theme and actions.
 - `src/native.rs`: isolated Win32 shell and hotkey functions.
 - `.github/workflows/windows.yml`: Windows build and core test workflow; produces exe artifact if successful.
