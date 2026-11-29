@@ -23,9 +23,9 @@ Compact keyboard-first search. Use 4px spacing grid, 8px result radius, 12px pop
 Concise, concrete, calm. Prefer 'Search files and apps' over hype. Do not claim benchmarks or features that have not been verified.
 
 ## Integration checklist
-- [ ] Apply name to window, tray, installer and executable metadata.
-- [ ] Wire all four token palettes into GPUI and persist user selection.
-- [ ] Generate multi-resolution Windows ICO from the square SVG and inspect at 16/24/32/48/256 px.
-- [ ] Verify keyboard focus, DPI, contrast and theme screenshots on Windows.
-- [ ] Coordinate crate/binary names, CI artifact names and repository rename together.
-- [ ] Check trademark and domain availability before public launch.
+- The window title, tray, Explorer menu, executable and Windows version metadata use Fynix. The app has no installer.
+- GPUI reads the four token palettes. Existing appearance settings remain in the QuickFind settings directory.
+- `fynix.ico` derives from the square SVG and includes 16, 24, 32, 48, 64, 128 and 256 px frames.
+- The Windows artifact is `fynix-windows` and contains `Fynix.exe`. Internal Cargo package names and the repository name are unchanged.
+- See the [release gates](NEXT.md) for remaining Windows validation.
+- Check trademark and domain availability before a public launch.

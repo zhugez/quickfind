@@ -1,9 +1,12 @@
+pub mod roots;
+pub mod cache;
+pub mod preview;
 use std::{collections::{BinaryHeap, HashSet}, cmp::Reverse, fs, path::{Path, PathBuf}, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kind { App, Folder, File }
+pub enum Kind { App, Folder, File, Web }
 impl Kind {
-    pub fn label(self) -> &'static str { match self { Self::App => "APP", Self::Folder => "DIR", Self::File => "FILE" } }
+    pub fn label(self) -> &'static str { match self { Self::App => "APP", Self::Folder => "DIR", Self::File => "FILE", Self::Web => "WEB" } }
 }
 #[derive(Clone, Debug)]
 pub struct Entry { pub path: PathBuf, pub name: String, pub kind: Kind, folded: String }
@@ -14,16 +17,22 @@ impl Entry {
         let folded = name.to_lowercase();
         Self { path, name, kind, folded }
     }
+    pub fn web(title: String, url: String) -> Self {
+        Self { path: PathBuf::from(url), folded: title.to_lowercase(), name: title, kind: Kind::Web }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Root { pub path: PathBuf, pub apps: bool }
 #[derive(Default)]
-pub struct Index { entries: Vec<Entry>, pub skipped: usize, pub capped: bool }
+pub struct Index { entries: Vec<Entry>, pub skipped: usize, pub capped: bool, cached: bool }
 impl Index {
     pub fn len(&self) -> usize { self.entries.len() }
     pub fn is_empty(&self) -> bool { self.entries.is_empty() }
     pub fn from_entries(entries: Vec<Entry>) -> Self { Self { entries, ..Default::default() } }
     pub fn build(roots: &[Root], limit: usize) -> Self {
+        Self::build_until(roots, limit, || false).expect("scan is not cancellable")
+    }
+    pub fn build_until(roots: &[Root], limit: usize, cancelled: impl Fn() -> bool) -> Option<Self> {
         let mut index = Self::default();
         let mut seen = HashSet::new();
         // App roots first so the cap doesn't starve application discovery.
@@ -32,10 +41,12 @@ impl Index {
             if !root.path.is_absolute() { index.skipped += 1; continue; }
             let mut stack = vec![root.path];
             while let Some(dir) = stack.pop() {
+                if cancelled() { return None; }
                 let Ok(meta) = fs::symlink_metadata(&dir) else { index.skipped += 1; continue; };
                 if !meta.is_dir() || is_link(&meta) { index.skipped += 1; continue; }
                 let Ok(children) = fs::read_dir(&dir) else { index.skipped += 1; continue; };
                 for item in children {
+                    if cancelled() { return None; }
                     let Ok(item) = item else { index.skipped += 1; continue; };
                     let path = item.path();
                     let Ok(meta) = fs::symlink_metadata(&path) else { index.skipped += 1; continue; };
@@ -51,7 +62,38 @@ impl Index {
                 }
             }
         }
-        index
+        Some(index)
+    }
+    /// Patch leaf changes; directory moves and uncertain events require a full reconciliation.
+    pub fn patch_leaves(&mut self, roots:&[Root], paths:&[PathBuf], limit:usize)->bool{
+        if self.cached||self.capped||paths.len()>4096{return false}
+        let changes:HashSet<PathBuf>=paths.iter().cloned().collect();
+        let mut additions=Vec::new();
+        for p in &changes{
+            if roots.iter().any(|r|r.path==*p){return false}
+            let Some(root)=roots.iter().filter(|r|p.starts_with(&r.path)).max_by_key(|r|r.path.components().count())else{continue};
+            if p.ancestors().take_while(|a|*a!=root.path).any(excluded){continue}
+            let mut safe=true;for ancestor in p.ancestors().skip(1).take_while(|a|*a!=root.path){
+                if !fs::symlink_metadata(ancestor).is_ok_and(|m|m.is_dir()&&!is_link(&m)){safe=false;break}
+            }
+            if !safe{return false}
+            match fs::symlink_metadata(p){
+                Ok(m) if m.is_dir()=>return false,
+                Ok(m) if m.is_file()&&!is_link(&m)=>{
+                    let kind=if root.apps{if p.extension().is_some_and(|e|e.eq_ignore_ascii_case("lnk")){Kind::App}else{continue}}else{Kind::File};
+                    additions.push(Entry::new(p.clone(),kind));
+                }
+                Ok(_)=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(_)=>return false,
+            }
+        }
+        // A deletion of an indexed folder or a directory containing indexed descendants is not a leaf event.
+        if self.entries.iter().any(|e|(e.kind==Kind::Folder&&changes.contains(&e.path))||e.path.ancestors().skip(1).any(|a|changes.contains(a))){return false}
+        self.entries.retain(|e|!changes.contains(&e.path));
+        self.entries.extend(additions);
+        if self.entries.len()>limit{self.entries.truncate(limit);self.capped=true;return false}
+        true
     }
     pub fn search(&self, query: &str, limit: usize) -> Vec<Entry> {
         if limit == 0 { return vec![]; }
@@ -66,7 +108,7 @@ impl Index {
         }
         let mut hits: Vec<_> = heap.into_iter().map(|x| x.0).collect();
         hits.sort_unstable_by(|a,b| b.cmp(a));
-        hits.into_iter().map(|(_, Reverse(id))| self.entries[id].clone()).collect()
+        hits.into_iter().map(|(_, Reverse(id))| &self.entries[id]).filter(|e|!self.cached||cache::visible(e)).cloned().collect()
     }
 }
 fn is_link(meta: &fs::Metadata) -> bool {
@@ -76,20 +118,22 @@ fn is_link(meta: &fs::Metadata) -> bool {
 fn excluded(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["node_modules", ".git", "target", ".venv", "$Recycle.Bin", "System Volume Information"].iter().any(|x| n.eq_ignore_ascii_case(x)))
 }
-struct Query { terms: Vec<String>, ext: Option<String>, kind: Option<Kind> }
+struct Query { terms: Vec<String>, ext: Option<String>, kind: Option<Kind>, path: Option<String> }
 impl Query {
     fn parse(query: &str) -> Self {
-        let mut q = Self { terms: vec![], ext: None, kind: None };
+        let mut q = Self { terms: vec![], ext: None, kind: None, path: None };
         for part in query.to_lowercase().split_whitespace() {
             if let Some(ext) = part.strip_prefix("ext:").filter(|s| !s.is_empty()) { q.ext = Some(ext.trim_start_matches('.').to_owned()); }
+            else if let Some(path) = part.strip_prefix("path:").filter(|s| !s.is_empty()) { q.path = Some(path.replace('\\', "/")); }
             else { match part { "app:" => q.kind = Some(Kind::App), "dir:" => q.kind = Some(Kind::Folder), "file:" => q.kind = Some(Kind::File), _ => q.terms.push(part.to_owned()) } }
         } q
     }
     fn score(&self, e: &Entry) -> Option<i32> {
         if self.kind.is_some_and(|k| k != e.kind) { return None; }
         if let Some(ext) = &self.ext { if !e.path.extension().is_some_and(|v| v.eq_ignore_ascii_case(std::ffi::OsStr::new(ext))) { return None; } }
+        if let Some(path) = &self.path { if !e.path.to_string_lossy().to_lowercase().replace('\\', "/").contains(path) { return None; } }
         // Empty search lists apps only; an explicit filter can list matching files.
-        if self.terms.is_empty() && self.ext.is_none() && self.kind.is_none() && e.kind != Kind::App { return None; }
+        if self.terms.is_empty() && self.ext.is_none() && self.kind.is_none() && self.path.is_none() && e.kind != Kind::App { return None; }
         let mut score = if e.kind == Kind::App { 25 } else { 0 };
         for term in &self.terms { score += fuzzy(&e.folded, term)?; }
         Some(score)
@@ -136,5 +180,11 @@ mod tests {
     #[test] fn filters_and_ranking() { let i=sample(); assert_eq!(i.search("pingloom", 1)[0].kind, Kind::App); assert_eq!(i.search("ext:rs plm", 8)[0].name,"pingloom.rs"); assert_eq!(i.search("dir: ping", 8).len(), 1); assert!(i.search("no-match",8).is_empty()); assert_eq!(i.search("",8).len(), 1); assert!(i.search("ping",0).is_empty()); }
     #[test] fn ctrl_taps_not_chords() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(70))); c.ctrl_down(1,t(150)); assert!(c.ctrl_up(1,t(200))); c.ctrl_down(1,t(300)); c.other_down(); assert!(!c.ctrl_up(1,t(350))); c.ctrl_down(1,t(400)); assert!(!c.ctrl_up(1,t(450))); }
     #[test] fn long_press_rejected() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(600))); c.ctrl_down(1,t(650)); assert!(!c.ctrl_up(1,t(690))); }
+    #[test] fn path_filter() { let i = sample(); assert_eq!(i.search("path:project ext:rs", 8).len(), 1); assert!(i.search("path:missing", 8).is_empty()); }
+    #[test] fn incremental_leaf_updates(){let dir=std::env::temp_dir().join(format!("qf-patch-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();let roots=[Root{path:dir.clone(),apps:false}];let mut i=Index::build(&roots,100);let p=dir.join("new.txt");fs::write(&p,"x").unwrap();assert!(i.patch_leaves(&roots,&[p.clone()],100));assert_eq!(i.search("new",8).len(),1);fs::remove_file(&p).unwrap();assert!(i.patch_leaves(&roots,&[p],100));assert!(i.search("new",8).is_empty());let _=fs::remove_dir_all(dir);}
+    #[test] fn cancelled_scan_never_returns_partial_index() {
+        let root = Root { path: std::env::temp_dir(), apps: false };
+        assert!(Index::build_until(&[root], 100, || true).is_none());
+    }
     #[test] fn unicode() { assert!(fuzzy("tài liệu", "tli").is_some()); assert!(fuzzy("文件报告", "文报").is_some()); }
 }
