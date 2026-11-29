@@ -20,6 +20,7 @@ struct Launcher {
     pending: bool,
     indexed: bool,
     flavor: Flavor,
+    accent: usize,
     show_themes: bool,
     online_submitted: bool,
     index_status: String,
@@ -63,7 +64,7 @@ impl Launcher {
                 }).is_err() { break; }
             }
         }).detach();
-        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, flavor: Flavor::load(), show_themes: false, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
+        let mut this = Self { input, tx, generation: 0, results: vec![], selected: 0, status: "Indexing your folders…".into(), pending: true, indexed: false, flavor: Flavor::load(), accent: appearance::load_accent(), show_themes: false, online_submitted: false, index_status: "Indexing your folders…".into(), _subscription: subscription };
         this.query(String::new(), false, cx);
         this.input.update(cx, |input, cx| input.focus(window, cx));
         this
@@ -80,6 +81,7 @@ impl Launcher {
         cx.notify();
     }
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_themes { return; }
         let q = self.input.read(cx).value().to_string();
         if let Some((provider, query)) = web::Provider::parse(&q) {
             if !self.online_submitted {
@@ -95,7 +97,7 @@ impl Launcher {
         self.open_selected(window, cx);
     }
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending { return; }
+        if self.pending || self.show_themes { return; }
         if let Some(hit) = self.results.get(self.selected) {
             match if hit.kind == Kind::Web { native::open_web(&hit.path.to_string_lossy()) } else { native::open(&hit.path) } {
                 Ok(()) => window.minimize_window(),
@@ -146,16 +148,27 @@ impl Render for Launcher {
                 .child(div().w(px(12.)).h(px(12.)).rounded_md().bg(rgb(flavor.palette().accent)))
                 .child(flavor.name())
                 .on_click(cx.listener(move |this,_,window,cx|{
-                    this.flavor=flavor; this.show_themes=false;
-                    flavor.apply(Some(window),cx);
+                    this.flavor=flavor;
+                    flavor.apply(this.accent,Some(window),cx);
                     if let Err(err)=flavor.save(){this.status=err;}
                     cx.notify();
+                }))
+        }).collect::<Vec<_>>();
+        let accents = appearance::ACCENTS.iter().enumerate().map(|(i,(name,_))| {
+            let color=self.flavor.accent(i); let chosen=self.accent==i;
+            div().id(("accent",i)).flex().items_center().gap_2().px_2().py_2().rounded_md().cursor_pointer()
+                .when(chosen,|s|s.bg(rgb(p.surface))).hover(move |s|s.bg(rgb(p.surface1)))
+                .child(div().w(px(12.)).h(px(12.)).rounded_md().bg(rgb(color)))
+                .child(*name)
+                .on_click(cx.listener(move |this,_,window,cx|{
+                    this.accent=i;this.flavor.apply(i,Some(window),cx);
+                    if let Err(err)=appearance::save_accent(i){this.status=err;}cx.notify();
                 }))
         }).collect::<Vec<_>>();
         let rows = self.results.iter().enumerate().map(|(i, hit)| {
             let path = hit.path.display().to_string();
             let selected = self.selected == i;
-            let accent = if selected { p.accent } else { p.subtext };
+            let accent = if selected { self.flavor.accent(self.accent) } else { p.subtext };
             div().id(("result", i)).flex().items_center().gap_3().px_3().py_2().h(px(44.)).rounded_md()
                 .when(selected, |s| s.bg(rgb(active))).hover(|s| s.bg(rgb(hover))).cursor_pointer()
                 .child(div().flex().items_center().justify_center().w(px(36.)).h(px(26.)).text_xs().text_color(rgb(accent)).child(hit.kind.label()))
@@ -175,9 +188,15 @@ impl Render for Launcher {
                     .child(self.button("refresh", "Refresh", cx, |this, _, cx| { let q = this.input.read(cx).value().to_string(); this.query(q, true, cx); }))
                     .child(self.button("quit", "Quit", cx, |_, _, cx| cx.quit()))))
             .child(div().w_full().child(Input::new(&self.input)))
-            .when(self.show_themes, |s|s.child(div().flex().items_center().gap_2().p_2().rounded_md().bg(rgb(p.mantle)).text_sm().child("Catppuccin").children(themes)))
-            .child(div().text_xs().text_color(rgb(muted)).px_1().child("ext:pdf · path:projects · app: terminal · exa: rust"))
-            .child(div().flex_1().flex().flex_col().gap_1().overflow_hidden().when(rows.is_empty(), |s| s.child(div().p_4().text_sm().text_color(rgb(muted)).child(empty))).children(rows))
+            .when(self.show_themes, |s|s.child(div().flex_1().flex().flex_col().gap_3().p_3().bg(rgb(p.mantle)).rounded_md()
+                .child(div().text_lg().font_weight(FontWeight::MEDIUM).child("Appearance"))
+                .child(div().text_sm().text_color(rgb(muted)).child("Catppuccin flavor"))
+                .child(div().flex().gap_2().children(themes))
+                .child(div().text_sm().text_color(rgb(muted)).child("Accent color"))
+                .child(div().flex().flex_wrap().gap_2().text_sm().children(accents))
+                .child(self.button("done","Done",cx,|this,window,cx|{this.show_themes=false;this.input.update(cx,|input,cx|input.focus(window,cx));cx.notify();}))))
+            .when(!self.show_themes, |s|s.child(div().text_xs().text_color(rgb(muted)).px_1().child("ext:pdf · path:projects · app: terminal · exa: rust"))
+            .child(div().flex_1().flex().flex_col().gap_1().overflow_hidden().when(rows.is_empty(), |s| s.child(div().p_4().text_sm().text_color(rgb(muted)).child(empty))).children(rows)))
             .child(div().border_t_1().border_color(rgb(border)).pt_2().flex().items_center().justify_between().gap_2().text_xs().text_color(rgb(muted))
                 .child(div().flex_1().truncate().child(self.status.clone()))
                 .child(self.button("copy", "Copy", cx, |this, _, cx| this.copy_selected(cx)))
@@ -188,7 +207,7 @@ impl Render for Launcher {
 fn main() {
     Application::new().run(|cx: &mut App| {
         gpui_component::init(cx);
-        Flavor::load().apply(None,cx);
+        Flavor::load().apply(appearance::load_accent(),None,cx);
         let bounds = Bounds::centered(None, size(px(650.), px(545.)), cx);
         cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: None, is_resizable: false, ..Default::default() }, |window, cx| {
             window.set_window_title("QuickFind Preview");

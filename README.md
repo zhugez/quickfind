@@ -29,7 +29,7 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 
 - Type a filename or app name; prefix and subsequence fuzzy matches are ranked.
 - `ext:pdf`, `app: terminal`, `dir: projects`, `file: notes` filter the search.
-- Up/Down selects; Enter or click opens with Windows ShellExecuteW. Escape minimizes. Double-tap Ctrl restores the window using a non-blocking Windows low-level keyboard hook. If foreground activation is refused by Windows, use the taskbar. Quit exits the process. Refresh rebuilds the index. The appearance button opens all four Catppuccin flavors (Latte, Frappé, Macchiato, Mocha). Mocha is default. Selection persists in `%LOCALAPPDATA%\QuickFind\appearance.txt`.
+- Up/Down selects; Enter or click opens with Windows ShellExecuteW. Escape minimizes. Double-tap Ctrl restores the window using a non-blocking Windows low-level keyboard hook. If foreground activation is refused by Windows, use the taskbar. Quit exits the process. Refresh rebuilds the index. The appearance button opens all four Catppuccin flavors (Latte, Frappé, Macchiato, Mocha). Mocha and Blue are default. All 14 Catppuccin accents are selectable for every flavor (56 combinations). Accent is stored separately in `accent.txt`. Flavor selection persists in `%LOCALAPPDATA%\QuickFind\appearance.txt`.
 - Hotkey hook records only the Ctrl tap timing/state and whether another key interrupted it, never key history or text. It forwards every event; no hooks into other processes, no injected input.
 - Copy copies the selected path/URL; Reveal selects a local item in Explorer.
 - `path:projects ext:rs` filters paths. Local queries stay local.
