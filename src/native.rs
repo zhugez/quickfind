@@ -7,6 +7,18 @@ mod win {
     use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::Path, ptr::null_mut, time::Instant};
     use windows_sys::Win32::{Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{VK_LCONTROL, VK_RCONTROL, VK_CONTROL}, Shell::ShellExecuteW, WindowsAndMessaging::*}};
     thread_local! { static STATE: RefCell<Option<(DoubleCtrl, Instant, async_channel::Sender<()>)>> = const { RefCell::new(None) }; }
+    pub struct Instance(HANDLE);
+    impl Drop for Instance { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+    pub fn single_instance() -> Option<Instance> {
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name: Vec<u16> = "Local\\QuickFind.Desktop.v1".encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if h.is_null() { return None; }
+            if GetLastError() == ERROR_ALREADY_EXISTS { CloseHandle(h); return None; }
+            Some(Instance(h))
+        }
+    }
     pub fn start() -> async_channel::Receiver<()> {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || unsafe {
@@ -75,3 +87,5 @@ mod win {
 #[cfg(not(windows))] pub fn open_web(_: &str) -> Result<(), String> { Err("This prototype targets Windows.".into()) }
 
 #[cfg(not(windows))] pub fn reveal(_: &std::path::Path) -> Result<(), String> { Err("This prototype targets Windows.".into()) }
+
+#[cfg(not(windows))] pub fn single_instance() -> Option<()> { Some(()) }

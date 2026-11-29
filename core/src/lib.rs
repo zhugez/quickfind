@@ -1,3 +1,4 @@
+pub mod roots;
 use std::{collections::{BinaryHeap, HashSet}, cmp::Reverse, fs, path::{Path, PathBuf}, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

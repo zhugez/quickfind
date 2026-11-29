@@ -1,11 +1,11 @@
 # Release gates
 
-- [ ] Green Windows CI and actual Windows 11 smoke test (including Vietnamese IME, DPI and hotkey).
-- [ ] Benchmark coalesced local search and explicit online requests for p95 and memory.
-- [ ] Persist index with versioning, safe cache ACLs and atomic replacement.
-- [ ] MFT/USN indexer: volume identity, journal gaps, rename/delete, hardlinks, ACL-aware result filtering; standard-user UI; fallback scan.
-- [ ] Explorer context search and Quick Switch: supported dialog matrix, no global capture of text, preserve user input.
-- [ ] Single-instance/tray/startup, settings, preview, WSL, CLI/MCP.
-- [ ] Web provider fixture and live integration tests; cancellation, secure key storage and explicit AI answer mode.
+- [ ] Green v0.3 Windows CI and actual Windows smoke test (Vietnamese IME, DPI, hotkey, theme, WSL and watcher).
+- [ ] Benchmark default/fixed-drive scanning and query p95/memory. Watcher uses debounced full rescans, not incremental changes.
+- [ ] Persistent file index with safe cache ACLs and atomic replacement.
+- [ ] MFT/USN indexer: volume identity, journal gaps, rename/delete, hardlinks, ACL-aware results, standard-user UI.
+- [ ] Explorer context search, Quick Switch and supported dialog matrix.
+- [ ] Tray/startup, preview, WSL runtime validation, MCP/extension SDK.
+- [ ] Web provider live tests, cancellation, secure secret storage and AI answer synthesis.
 
-Do not label any unchecked gate as released. No EXE is verified until CI succeeds.
+Do not label unchecked gates as released. v0.2 CI succeeded; v0.3 needs its own verification.

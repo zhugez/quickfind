@@ -205,6 +205,7 @@ impl Render for Launcher {
     }
 }
 fn main() {
+    let Some(_instance) = native::single_instance() else { return; };
     Application::new().run(|cx: &mut App| {
         gpui_component::init(cx);
         Flavor::load().apply(appearance::load_accent(),None,cx);

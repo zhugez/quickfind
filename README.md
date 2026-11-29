@@ -2,7 +2,7 @@
 
 Temporary project name. Compact, Listary-inspired search popup written in Rust with GPUI and gpui-component. No WebView or Everything. Optional web search is explicitly submitted by the user.
 
-**Status:** Source-only v0.1 prototype. The authoring environment has no Rust compiler, internet access for dependency downloads, or Windows desktop; this source has not been compiled or executed. It is not a verified Windows binary. Windows CI is supplied but has not run. The first milestone is a successful build and desktop smoke test.
+**Status:** v0.3 development preview. v0.2 passed Windows CI; this revision requires separate CI and interactive Windows testing. No claim of Listary parity.
 
 ## Build (Windows 11 x64)
 
@@ -23,7 +23,7 @@ Default roots: Desktop, Documents, Downloads, Pictures, Projects, source, OneDri
 .\target\release\quickfind-prototype.exe --root 'D:\Projects' --root 'C:\Users\YourName\Documents'
 ```
 
-Custom roots replace the default file roots, not the Start Menu roots. Use absolute paths. No administrator rights required. Reparse points (including some OneDrive placeholders/junctions) are skipped. Cache/build folders are excluded. The index is capped at 250,000 entries, stored in memory and rebuilt by Refresh. No full-drive MFT index, filesystem watcher, persistent cache, or content index yet.
+Custom roots replace the default file roots, not the Start Menu roots. Use absolute paths. No administrator rights required. Reparse points (including some OneDrive placeholders/junctions) are skipped. Cache/build folders are excluded. The default index is capped at 250,000 entries. Opt in to `--all-drives` for accessible fixed-drive traversal capped at 2 million entries (not MFT). `--wsl Ubuntu` attempts to index the distribution home via UNC and may start the distribution. File change notifications trigger debounced background rescans, not incremental updates; periodic rescans provide fallback for roots that cannot be watched. No persistent file index or content index yet. Whole-drive traversal increases scan time and peak memory.
 
 ## Controls
 
@@ -34,6 +34,10 @@ Custom roots replace the default file roots, not the Start Menu roots. Use absol
 - Copy copies the selected path/URL; Reveal selects a local item in Explorer.
 - `path:projects ext:rs` filters paths. Local queries stay local.
 - Optional web search: set `EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, or `PARALLEL_API_KEY` in the launching process environment (never commit secrets). Type `exa: rust`, `tavily: rust`, `brave: rust`, or `parallel: rust`, then press Enter to send that query to the named provider. The next Enter opens the selected HTTP(S) link. Each request may incur provider charges. No AI-generated answer, persistent key storage or live API validation yet. The web worker is bounded and time-limited; stale replies are ignored by generation.
+
+## CLI
+
+`quickfind-cli.exe --root D:\Projects --json ext:rs pingloom` returns local search results as JSON. CLI builds its own index per invocation; it does not share the desktop index. `--limit`, `--all-drives`, and `--wsl` are supported. A second desktop launcher instance exits without activating the first.
 
 ## Architecture
 
