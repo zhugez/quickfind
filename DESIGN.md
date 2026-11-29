@@ -1,0 +1,5 @@
+# QuickFind design system
+
+Mode: Operate. Listary-inspired, keyboard-first Windows launcher. Native GPUI; no browser surface or new runtime. Default Catppuccin Mocha, light Latte, dark Frappé and Macchiato. Palette roles: base for canvas, mantle for secondary controls, surface0 for selection/hover, surface1 for borders, text/subtext for hierarchy, blue as a restrained focus/selection accent. Avoid gradient, glow, nested cards, gratuitous motion, and decorative badges. Use compact flat 44px result rows and two text levels; preserve actual file types and paths. Theme selection is explicit and persisted. Keep errors actionable and preserve keyboard/IME behavior.
+
+Guidance consulted: [anti-slop](https://github.com/miqdadbadjuber/anti-slop), [taste-skill](https://github.com/leonxlnx/taste-skill), [impeccable](https://github.com/pbakaus/impeccable). Applied their product-design guidance, not their web-specific scripts. Native rendered screenshots and contrast/IME/DPI validation remain release gates. Palette reference: https://catppuccin.com/palette/.
