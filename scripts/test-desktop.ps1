@@ -105,9 +105,16 @@ try {
     Send-LauncherKey 13 28
     1..6 | ForEach-Object { Send-LauncherKey 9 15 } # Done, Appearance, Remove, Add folder, fixed drives, disk cache.
     Send-LauncherKey 13 28
-    $settings = Get-Content -Raw -LiteralPath (Join-Path $prefs 'settings.json') | ConvertFrom-Json
-    if ($settings.cache -or !$settings.hide_to_tray -or $settings.drives -or $settings.folders[0] -ne $folder) {
-        throw 'The disk cache toggle did not persist without changing other settings.'
+    # Posted keys and the settings write are asynchronous; poll instead of reading once.
+    $settings = $null
+    try {
+        Wait-State 'disk cache toggle persists' {
+            try { $script:settings = Get-Content -Raw -LiteralPath (Join-Path $prefs 'settings.json') | ConvertFrom-Json } catch { return $false }
+            -not $settings.cache
+        }
+    } catch {}
+    if (-not $settings -or $settings.cache -or !$settings.hide_to_tray -or $settings.drives -or $settings.folders[0] -ne $folder) {
+        throw "The disk cache toggle did not persist without changing other settings. Last read: $($settings | ConvertTo-Json -Compress)"
     }
 
     Send-LauncherKey 27 1
