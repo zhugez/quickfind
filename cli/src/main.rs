@@ -11,7 +11,7 @@ fn main(){
         else if a=="--limit"{limit=args.next().and_then(|s|s.into_string().ok()).and_then(|s|s.parse().ok()).filter(|n|(1..=1000).contains(n)).unwrap_or_else(||fail("--limit must be 1–1000"));}
         else{q.push(a.into_string().unwrap_or_else(|_|fail("Invalid Unicode query")));}
     }
-    let index=Index::build(&roots::roots(&o),if o.all_drives{2_000_000}else{250_000});let hits=index.search(&q.join(" "),limit);
+    let index=Index::build(&roots::roots(&o),o.limit());let hits=index.search(&q.join(" "),limit);
     if json{let results:Vec<_>=hits.iter().map(|e|serde_json::json!({"name":e.name,"path":e.path.to_string_lossy(),"kind":e.kind.label()})).collect();println!("{}",serde_json::json!({"indexed":index.len(),"capped":index.capped,"skipped":index.skipped,"results":results}));}
     else{for e in hits{println!("{}",e.path.display());}}
 }

@@ -182,6 +182,21 @@ mod tests {
     #[test] fn long_press_rejected() { let mut c=DoubleCtrl::default(); let t=Duration::from_millis; c.ctrl_down(1,t(0)); assert!(!c.ctrl_up(1,t(600))); c.ctrl_down(1,t(650)); assert!(!c.ctrl_up(1,t(690))); }
     #[test] fn path_filter() { let i = sample(); assert_eq!(i.search("path:project ext:rs", 8).len(), 1); assert!(i.search("path:missing", 8).is_empty()); }
     #[test] fn incremental_leaf_updates(){let dir=std::env::temp_dir().join(format!("qf-patch-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();let roots=[Root{path:dir.clone(),apps:false}];let mut i=Index::build(&roots,100);let p=dir.join("new.txt");fs::write(&p,"x").unwrap();assert!(i.patch_leaves(&roots,&[p.clone()],100));assert_eq!(i.search("new",8).len(),1);fs::remove_file(&p).unwrap();assert!(i.patch_leaves(&roots,&[p],100));assert!(i.search("new",8).is_empty());let _=fs::remove_dir_all(dir);}
+    #[test] fn scan_skips_excluded_folders_and_links_and_stops_at_the_cap() {
+        let dir = std::env::temp_dir().join(format!("qf-scan-{}", std::process::id()));
+        for folder in ["node_modules", ".git", "target", ".venv", "keep"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            fs::write(dir.join(folder).join("inner.txt"), "x").unwrap();
+        }
+        #[cfg(unix)] std::os::unix::fs::symlink(dir.join("keep"), dir.join("link")).unwrap();
+        let roots = [Root { path: dir.clone(), apps: false }];
+        let full = Index::build(&roots, 100);
+        let capped = Index::build(&roots, 1);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(full.len(), 2, "only keep/ and keep/inner.txt");
+        assert!(!full.capped);
+        assert!(capped.capped && capped.len() == 1);
+    }
     #[test] fn cancelled_scan_never_returns_partial_index() {
         let root = Root { path: std::env::temp_dir(), apps: false };
         assert!(Index::build_until(&[root], 100, || true).is_none());

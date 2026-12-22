@@ -21,9 +21,9 @@ pub fn start(options: quickfind_core::roots::Options, use_cache: bool)->(mpsc::S
     thread::spawn(move||{
         let roots=quickfind_core::roots::roots(&options);
         let cache=if use_cache{quickfind_core::cache::location()}else{None};
-        let initial=cache.as_ref().and_then(|p|quickfind_core::cache::load(p,&roots,if options.all_drives{2_000_000}else{250_000}).ok());
+        let limit=options.limit();
+        let initial=cache.as_ref().and_then(|p|quickfind_core::cache::load(p,&roots,limit).ok());
         let scan_roots=roots.clone();let scan_cache=cache.clone();
-        let limit=if options.all_drives{2_000_000}else{250_000};
         let dirty=Arc::new(AtomicBool::new(false));let flag=dirty.clone();
         let (change_tx,change_rx)=mpsc::sync_channel::<std::path::PathBuf>(4096);
         let mut watcher=notify::recommended_watcher(move|event:notify::Result<notify::Event>|{

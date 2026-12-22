@@ -3,6 +3,10 @@ use crate::Root;
 use std::{ffi::OsString,path::PathBuf};
 #[derive(Default)]
 pub struct Options { pub roots:Vec<PathBuf>,pub all_drives:bool,pub wsl:Vec<String>,pub context:bool }
+impl Options {
+    /// Index cap for this scope.
+    pub fn limit(&self)->usize{if self.all_drives{2_000_000}else{250_000}}
+}
 pub fn parse(args:impl IntoIterator<Item=OsString>)->Options{
     let mut o=Options::default();let mut args=args.into_iter();
     while let Some(a)=args.next(){
@@ -59,5 +63,11 @@ mod tests{
     #[test]fn parse_options(){
         let o=parse(["--root","D:\\Dev","--all-drives","--wsl","Ubuntu"].into_iter().map(OsString::from));
         assert_eq!(o.roots.len(),1);assert!(o.all_drives);assert_eq!(o.wsl,vec!["Ubuntu".to_string()]);
+        assert_eq!(o.limit(),2_000_000);
+    }
+    #[test]fn wide_scopes_are_opt_in(){
+        let o=parse([]);
+        assert!(!o.all_drives&&!o.context&&o.wsl.is_empty()&&o.roots.is_empty());
+        assert_eq!(o.limit(),250_000);
     }
 }
