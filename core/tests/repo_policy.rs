@@ -10,6 +10,9 @@ const RULES: &[Rule] = &[
         hit: |l| ["SendInput", "keybd_event", "WriteProcessMemory", "CreateRemoteThread"].iter().any(|w| l.contains(w)) },
     Rule { name: "network-only-in-web", why: "Local queries stay local. Only src/web.rs may send requests.", allow: &["src/web.rs"],
         hit: |l| l.replace("reqwest::Url", "").contains("reqwest") || ["TcpStream", "UdpSocket"].iter().any(|w| l.contains(w)) },
+    Rule { name: "private-paths", why: "File paths are private: write them to disk only while the user's disk cache setting (Settings.cache) is on. Once a new data file does that, add its source file to this allow list.",
+        allow: &["core/src/cache.rs", "src/appearance.rs"],
+        hit: |l| l.contains("data_file(") || l.contains("\"LOCALAPPDATA\"") },
     Rule { name: "colors-only-in-appearance", why: "Use Palette; colors come from assets/brand/tokens.json.", allow: &["src/appearance.rs"],
         hit: hex_color },
     Rule { name: "flat-surfaces", why: "No gradients, shadows or glow.", allow: &[],
@@ -61,7 +64,7 @@ fn source_follows_repo_rules() {
 fn rules_catch_violations_and_pass_legitimate_code() {
     for (rule, bad) in [
         ("no-elevation", "verb(\"runas\")"), ("no-input-injection", "SendInput(1, p, n)"),
-        ("network-only-in-web", "reqwest::blocking::get(u)"), ("colors-only-in-appearance", "rgb(0xff00aa)"),
+        ("network-only-in-web", "reqwest::blocking::get(u)"), ("private-paths", "cache::data_file(\"recents.bin\")"), ("colors-only-in-appearance", "rgb(0xff00aa)"),
         ("colors-only-in-appearance", "\"#ff00aa\""), ("flat-surfaces", ".shadow_md()"),
         ("text-sizes", ".text_size(px(14.))"),
     ] {
