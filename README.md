@@ -6,7 +6,7 @@
 
 Fynix, formerly QuickFind, is a compact Windows launcher built with Rust and GPUI. It searches file names and Start Menu shortcuts locally. Web queries go to a provider only when you submit them.
 
-**Status:** v0.3 development preview.
+**Status:** v0.4 development preview.
 
 ## Run on Windows 11 x64
 
@@ -23,6 +23,7 @@ Fynix searches your usual user folders and Start Menu shortcuts. Links and build
 - Type part of a name. Up/Down selects and Enter opens. Escape dismisses.
 - Double-tap Ctrl to bring Fynix back.
 - Filters: `ext:pdf`, `path:projects`, `app: terminal`, `dir: projects`, `file: notes`.
+- Ctrl+K lists actions for the selected result, such as copying its path or opening a terminal. **Open in Editor** needs `FYNIX_EDITOR` set to the full path of an editor `.exe`.
 - Paste an absolute path and press Enter to open it directly.
 - Web search: set `EXA_API_KEY`, `TAVILY_API_KEY`, `BRAVE_API_KEY` or `PARALLEL_API_KEY` before you start Fynix. Then type `exa: rust`, `tavily: rust`, `brave: rust` or `parallel: rust` and press Enter. The provider may charge for each request.
 
