@@ -75,3 +75,48 @@ pub fn start(options: quickfind_core::roots::Options, use_cache: bool)->(mpsc::S
         }
     });(tx,ui_rx,Run(stop))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn open_search_follows_file_and_folder_changes() {
+        let root = std::env::temp_dir().join(format!("fynix-live-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let options = quickfind_core::roots::Options { roots: vec![root.clone()], context: true, ..Default::default() };
+        let (tx, rx, run) = start(options, false);
+        tx.send(Request { id: 1, query: "livefile".into(), rebuild: false, web: None }).unwrap();
+        // Results must update without a new query.
+        let wait = |step: &str, expected: &[&str]| {
+            let end = Instant::now() + Duration::from_secs(30);
+            let mut last = Vec::new();
+            while Instant::now() < end {
+                match rx.try_recv() {
+                    Ok(Reply::Hits { hits, .. }) => {
+                        last = hits.into_iter().map(|e| e.name).collect();
+                        last.sort();
+                        if last == expected { return; }
+                    }
+                    Ok(_) => {}
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            }
+            panic!("{step}: expected {expected:?}, last results {last:?}");
+        };
+        wait("first scan", &[]);
+        fs::write(root.join("livefile a.txt"), "x").unwrap();
+        wait("create", &["livefile a.txt"]);
+        fs::rename(root.join("livefile a.txt"), root.join("livefile b.txt")).unwrap();
+        wait("rename", &["livefile b.txt"]);
+        fs::remove_file(root.join("livefile b.txt")).unwrap();
+        wait("delete", &[]);
+        // Folder changes need a full rescan, which runs at most every 10 seconds.
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub/livefile c.txt"), "x").unwrap();
+        wait("new folder", &["livefile c.txt"]);
+        drop((tx, run));
+        let _ = fs::remove_dir_all(root);
+    }
+}

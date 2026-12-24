@@ -149,6 +149,54 @@ mod win {
             first_err.map_or(Ok(()), Err)
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn integrations_turn_on_and_off_without_leftovers() {
+            // Redirect HKEY_CURRENT_USER for this process, so real settings stay untouched.
+            let scratch = format!("Software\\Fynix.Test.{}", std::process::id());
+            let mut key = null_mut();
+            unsafe {
+                check(RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    wide(&scratch).as_ptr(),
+                    0,
+                    null(),
+                    0,
+                    KEY_ALL_ACCESS,
+                    null(),
+                    &mut key,
+                    null_mut(),
+                ))
+                .unwrap();
+                check(RegOverridePredefKey(HKEY_CURRENT_USER, key)).unwrap();
+            }
+            let run = || -> io::Result<()> {
+                for setting in [Integration::Startup, Integration::Explorer] {
+                    assert!(!enabled(setting)?);
+                    configure(setting, false)?; // Turning off twice is not an error.
+                    configure(setting, true)?;
+                    assert!(enabled(setting)?);
+                    configure(setting, false)?;
+                    assert!(!enabled(setting)?);
+                }
+                for (path, _) in MENU {
+                    assert!(!read(path, "")?, "{path} was left behind");
+                }
+                Ok(())
+            };
+            let result = std::panic::catch_unwind(run);
+            unsafe {
+                RegOverridePredefKey(HKEY_CURRENT_USER, null_mut());
+                RegCloseKey(key);
+                RegDeleteTreeW(HKEY_CURRENT_USER, wide(&scratch).as_ptr());
+            }
+            result.unwrap().unwrap();
+        }
+    }
 }
 
 #[cfg(windows)]
