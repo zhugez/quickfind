@@ -73,7 +73,13 @@ mod tests {
     #[test] fn explicit_prefix() {
         assert!(Provider::parse("normal filename").is_none());
         assert!(Provider::parse("exa:").is_none());
-        assert_eq!(Provider::parse("exa: rust"), Some((Provider::Exa, "rust")));
+        for (prefix, provider, key) in [
+            ("exa", Provider::Exa, "EXA_API_KEY"), ("tavily", Provider::Tavily, "TAVILY_API_KEY"),
+            ("brave", Provider::Brave, "BRAVE_API_KEY"), ("parallel", Provider::Parallel, "PARALLEL_API_KEY"),
+        ] {
+            assert_eq!(Provider::parse(&format!("{prefix}: rust")), Some((provider, "rust")));
+            assert_eq!(provider.key(), key);
+        }
     }
     #[test] fn normalizes_and_rejects_unsafe_urls() {
         let fixture = json!({"web":{"results":[{"url":"https://example.com","title":"Example"},{"url":"https://example.com/"},{"url":"file:///C:/secret"},{"url":"https://user:pw@example.com"}]}});

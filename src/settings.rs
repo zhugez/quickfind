@@ -55,3 +55,15 @@ impl Settings {
         (options, cache)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_cache_and_drives_are_opt_in_and_the_file_keeps_its_location() {
+        let settings = Settings::default();
+        assert!(!settings.cache && !settings.drives && !settings.hide_to_tray);
+        assert!(Settings::path().unwrap().ends_with("QuickFind/settings.json"));
+    }
+}

@@ -65,7 +65,7 @@ pub fn save_accent(index:usize)->Result<(),String>{
     fs::rename(tmp,p).map_err(|_|"Could not replace accent.")?;
     Ok(())
 }
-fn accent_path()->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("QuickFind").join("accent.txt"))}
+fn accent_path()->Option<PathBuf>{quickfind_core::cache::data_file("accent.txt")}
 impl Flavor {
     pub fn accent(self,index:usize)->u32{
         let column=match self{Self::Latte=>0,Self::Frappe=>1,Self::Macchiato=>2,Self::Mocha=>3};
@@ -134,9 +134,15 @@ impl Flavor {
         theme.colors.ring=rgb(self.accent(accent)).into();
     }
 }
-fn path()->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("QuickFind").join("appearance.txt"))}
+fn path()->Option<PathBuf>{quickfind_core::cache::data_file("appearance.txt")}
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn persisted_files_keep_their_locations() {
+        assert!(path().unwrap().ends_with("QuickFind/appearance.txt"));
+        assert!(accent_path().unwrap().ends_with("QuickFind/accent.txt"));
+        assert!(quickfind_core::cache::location().unwrap().ends_with("QuickFind/index-v1.bin"));
+    }
     #[test]
     fn brand_palettes_preserve_roles_and_text_contrast() {
         assert_eq!(Flavor::default().key(), brand_tokens()["defaultTheme"]);

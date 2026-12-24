@@ -13,3 +13,24 @@ pub fn read(path:&Path)->io::Result<String>{
     }
     Ok(out)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn preview_is_bounded_and_inert() {
+        let dir = std::env::temp_dir().join(format!("qf-preview-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, body: &[u8]| { let p = dir.join(name); fs::write(&p, body).unwrap(); p };
+        let long = read(&file("long.txt", &[b'a'; 9000])).unwrap();
+        let escape = read(&file("escape.txt", b"a\x1b[31mb")).unwrap();
+        let binary = read(&file("binary.txt", b"a\0b")).unwrap();
+        let unsupported = read(&file("run.exe", b"text")).unwrap();
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(dir.join("long.txt"), dir.join("link.txt")).unwrap();
+            assert!(read(&dir.join("link.txt")).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(long.matches('a').count(), 1600);
+        assert!(!escape.contains('\u{1b}'));
+        assert_eq!((binary.as_str(), unsupported.as_str()), ("3 bytes", "4 bytes"));
+    }
+}

@@ -17,7 +17,9 @@ fn decode(b:Vec<u8>)->io::Result<PathBuf>{use std::os::unix::ffi::OsStringExt;Ok
 fn put_path(w:&mut impl Write,p:&Path)->io::Result<()>{let b=encode(p);if b.len()>MAX_PATH{return Err(invalid())}write_u32(w,b.len())?;w.write_all(&b)}
 fn get_path(r:&mut impl Read)->io::Result<PathBuf>{let n=read_u32(r)?;if n>MAX_PATH{return Err(invalid())}let mut b=vec![0;n];r.read_exact(&mut b)?;decode(b)}
 fn byte(r:&mut impl Read)->io::Result<u8>{let mut b=[0];r.read_exact(&mut b)?;Ok(b[0])}
-pub fn location()->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("QuickFind").join("index-v1.bin"))}
+/// Per-user data file. The directory keeps its pre-rename name so existing settings survive.
+pub fn data_file(name:&str)->Option<PathBuf>{Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("QuickFind").join(name))}
+pub fn location()->Option<PathBuf>{data_file("index-v1.bin")}
 pub fn save(path:&Path,roots:&[Root],index:&Index)->io::Result<()>{
     fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
     let tmp=path.with_extension("tmp");
